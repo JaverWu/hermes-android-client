@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application
         android:name=".HermesApplication"
         android:allowBackup="false"
@@ -24,6 +25,24 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".quick.QuickChatActivity"
+            android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.quick" android:launchMode="singleTask"
+            android:theme="@style/Theme.Hermes.Quick" android:windowSoftInputMode="adjustResize" />
+        <receiver android:name=".quick.QuickReceiver" android:exported="false" />
+        <receiver android:name=".quick.RestoreQuickReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".quick.HermesTile" android:label="问 Hermes"
+            android:icon="@drawable/ic_status" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service android:name=".ReplyService" android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>

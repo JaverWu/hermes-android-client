@@ -42,7 +42,8 @@ class ChatEngine(private val app: HermesApplication) {
         }
     }
 
-    suspend fun send(cid: String, draft: Draft, legacy: MessageEntity? = null) = lock.withLock {
+    suspend fun send(cid: String, draft: Draft, legacy: MessageEntity? = null,
+                     expectedLast: String? = null, generation: String? = null) = lock.withLock {
         if (draft.empty) throw Problem("请输入消息")
         if (jobs.containsKey(cid)) throw Problem("当前对话仍在回复中")
         val cfg = settings.connection().validated()
@@ -57,6 +58,13 @@ class ChatEngine(private val app: HermesApplication) {
         val bot = MessageEntity(newId(), cid, "assistant", "", now + 1, isStreaming = true)
         db.withTransaction {
             val c = chats.getById(cid)
+            if (expectedLast != null) {
+                val p = app.quick.selected
+                val prev = messages.getLastNMessages(cid, 1).firstOrNull()
+                if (!p.enabled || p.generation != generation || p.cid != cid || prev?.id.orEmpty() != expectedLast)
+                    throw Problem("对话已更新，请检查最新消息后再发")
+                if (prev != null && prev.requestJson.isNotBlank()) throw Problem("请先回到应用核对确认请求")
+            }
             if (c != null && c.server.isNotEmpty() && c.server != settings.server) {
                 throw Problem("此对话属于此前的小主机，请新建对话")
             }
@@ -95,6 +103,8 @@ class ChatEngine(private val app: HermesApplication) {
             chats.deleteById(cid)
         }
         settings.setDraft(cid, Draft())
+        settings.setDraft("quick/$cid", Draft())
+        app.quick.deleted(cid)
         files.forEach { runCatching { it.discard(app) } }
     }
 
@@ -108,12 +118,14 @@ class ChatEngine(private val app: HermesApplication) {
                 turn.work()
             } finally {
                 if (jobs.remove(cid, turn)) _live.update { map -> if (map[cid]?.id == turn.id) map - cid else map }
+                app.quick.refresh()
             }
         }
     }
 
-    fun stop(cid: String) {
+    fun stop(cid: String, expected: String? = null) {
         val turn = jobs[cid] ?: return
+        if (expected != null && turn.id != expected) return
         turn.stopping = true
         turn.status("正在停止")
         turn.job?.cancel()
@@ -210,7 +222,7 @@ class ChatEngine(private val app: HermesApplication) {
                             persist()
                         }
                         chats.touch(cid, maxOf(row.createdAt, System.currentTimeMillis()))
-                        if (!stopping) ReplyService.notify(app, if (row.failure.isBlank()) "有一条新回复" else "有一条回复需要检查")
+                        if (!stopping) app.quick.background(cid, if (row.failure.isBlank()) "有一条新回复" else "有一条回复需要检查")
                     }.onFailure { runCatching { messages.markFailed(id, "未能保存完整回复") } }
                 }
             }
@@ -311,7 +323,7 @@ class ChatEngine(private val app: HermesApplication) {
                 is Signal.Ask -> {
                     pending = signal.request
                     status("等待你的确认")
-                    ReplyService.notify(app, "有一项请求需要确认")
+                    app.quick.background(cid, "有一项请求需要确认")
                 }
                 Signal.Answered -> {
                     pending = null

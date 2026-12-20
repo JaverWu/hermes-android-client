@@ -68,6 +68,14 @@ fun SettingsPage(vm: HomeModel) {
                     else -> "连接待检查"
                 }) { vm.show(Page.CONNECT) }
             }
+            val quick by vm.app.quick.state.collectAsStateWithLifecycle()
+            Spacer(Modifier.height(10.dp))
+            Group {
+                NavRow(Icons.Rounded.NotificationsActive, "通知栏对话",
+                    if (quick.enabled && vm.app.quick.granted) "已固定 · 通知不显示正文" else "直接回复、任务进度和快捷小窗") {
+                    vm.quickTarget = ""
+                }
+            }
             Caption("外观")
             Group {
                 Column(Modifier.padding(16.dp)) {
@@ -88,7 +96,7 @@ fun SettingsPage(vm: HomeModel) {
                 Toggle(Icons.Rounded.VisibilityOff, "屏幕隐私保护", "隐藏任务预览，限制截屏和录屏", a.privateScreen) {
                     vm.update(a.copy(privateScreen = it))
                 }
-                Toggle(Icons.Rounded.NotificationsNone, "后台回复提醒", "通知中隐藏消息和对话标题", a.notifications, ::notifications)
+                Toggle(Icons.Rounded.NotificationsNone, "其他对话提醒", "通知中隐藏消息和对话标题", a.notifications, ::notifications)
                 Toggle(Icons.Rounded.LightMode, "聊天时常亮", "停留在对话页面时保持亮屏", a.keepAwake) {
                     vm.update(a.copy(keepAwake = it))
                 }

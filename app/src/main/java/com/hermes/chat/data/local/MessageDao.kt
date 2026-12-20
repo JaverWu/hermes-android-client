@@ -13,6 +13,9 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt ASC, rowid ASC")
     fun getByConversation(cid: String): Flow<List<MessageEntity>>
 
+    @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt DESC, rowid DESC LIMIT 16")
+    fun recent(cid: String): Flow<List<MessageEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(m: MessageEntity)
 

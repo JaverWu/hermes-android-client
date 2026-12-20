@@ -1,6 +1,10 @@
-# Hermes for Android · 2.0.0
+# Hermes for Android · 2.1.0
 
 一款连接个人 Hermes 小主机的原生 Android 客户端。Kotlin、Jetpack Compose、Material 3、Room 和 OkHttp。支持 Android 10 及以上。兼容目标是 [Hermes Agent API Server](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/api_server.py)。
+
+## 2.1 新增
+
+[固定通知栏对话和快捷小窗](docs/通知栏对话.md)。使用 Android 原生直接回复，不展示会话标题或聊天正文。支持按会话固定、追问、停止、新对话、进入小窗继续聊，以及可选的「问 Hermes」控制中心图块。锁屏时隐藏，授权操作仍需打开应用核对。与 2.0 使用相同的包名、签名和 Room 格式，直接更新即可。
 
 ## 安装和配置
 
@@ -19,7 +23,7 @@
 
 ## 数据和隐私
 
-本机连接配置通过 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 的 AES-GCM 密钥保护。应用不启用云备份，无第三方分析和崩溃上报。正式版默认限制截屏、录屏和最近任务预览，连接页始终启用保护。提醒默认关闭，任务进行时系统可能展示无正文的前台服务通知。历史、草稿和附件位于应用私有目录，数据库本身不是独立加密库。服务端及模型提供方有各自的数据策略。
+本机连接配置通过 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 的 AES-GCM 密钥保护。应用不启用云备份，无第三方分析和崩溃上报。正式版默认限制截屏、录屏和最近任务预览，连接页始终启用保护。固定通知需用户主动开启，其他提醒默认关闭。任务进行时系统可能展示无正文的前台服务通知。历史、草稿和附件位于应用私有目录，数据库本身不是独立加密库。服务端及模型提供方有各自的数据策略。
 
 单个对话可导出明文 Markdown。设置支持口令加密的对话正文备份和恢复。备份带标题、正文、时间、置顶状态及附件名，不含原附件、连接设置、草稿或可操作的审批，序列化数据上限 16 MB。同 ID 的已有对话会跳过。请保存密码，卸载或清数据前先备份。没有跨设备自动同步。
 
@@ -35,7 +39,7 @@ JDK 17、Android SDK 36、Build Tools 35.0.0、Gradle 8.11.1。通过 `ANDROID_H
 
 ### 测试
 
-JVM 测试覆盖路径、明文范围、鉴权头、真实本机 TLS、隧道切换、重定向、HTTP 重试、SSE、审批、历史、代码块和 UTF-8 文本。设备测试使用自带的模拟小主机。请在专用模拟器上运行，勿将真实账号配置到测试包。
+JVM 测试覆盖路径、明文范围、鉴权头、真实本机 TLS、隧道切换、重定向、HTTP 重试、SSE、审批、历史、代码块和 UTF-8 文本。设备测试使用自带的模拟小主机。请在专用模拟器上运行，勿将真实账号配置到测试包。设备测试仅向独立的 .lab 测试包授予模拟器上的通知权限。
 
 ```sh
 # 第一个终端

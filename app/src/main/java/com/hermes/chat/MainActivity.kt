@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         protect(true)
+        if (savedInstanceState == null) model.fromNotification(intent)
         setContent {
             val private = !model.loaded || model.appearance.privateScreen || model.page == Page.CONNECT
             val awake = model.appearance.keepAwake && model.page == Page.CHAT
@@ -31,6 +32,10 @@ class MainActivity : ComponentActivity() {
             }
             HermesTheme(model.appearance.mode) { Home(model) }
         }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        model.fromNotification(intent)
     }
     private fun protect(enable: Boolean) {
         if (enable && !BuildConfig.DEBUG) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

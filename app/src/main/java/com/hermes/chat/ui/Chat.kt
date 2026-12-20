@@ -32,6 +32,8 @@ import kotlinx.coroutines.*
 fun Chat(vm: HomeModel, conversation: ConversationEntity?, live: Live?, drawerOpen: () -> Unit, menu: (ConversationEntity) -> Unit) {
     val ready by vm.engine.connected.collectAsStateWithLifecycle()
     val cid = vm.id
+    val quick by vm.app.quick.state.collectAsStateWithLifecycle()
+    val pinned = quick.enabled && quick.cid == cid
     val fresh = cid.isEmpty()
     val focus = LocalFocusManager.current
     val editor = remember { FocusRequester() }
@@ -57,7 +59,7 @@ fun Chat(vm: HomeModel, conversation: ConversationEntity?, live: Live?, drawerOp
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
                     .clickable { hide(); if (cfg.configured) routes = true else settings() }
                     .padding(horizontal = 5.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (!fresh) Text(conversation?.title?.ifBlank { "对话" } ?: "Hermes", color = P.ink,
+                    if (!fresh) Text(if (pinned) "通知栏对话" else conversation?.title?.ifBlank { "对话" } ?: "Hermes", color = P.ink,
                         fontSize = 16.sp, fontWeight = FontWeight.SemiBold, overflow = TextOverflow.Ellipsis, maxLines = 1)
                     RouteLabel(vm, ready, live, fresh)
                 }
@@ -85,7 +87,7 @@ fun Chat(vm: HomeModel, conversation: ConversationEntity?, live: Live?, drawerOp
             Box(Modifier.widthIn(max = MaxWidth).fillMaxWidth().weight(1f)) {
                 when {
                     fresh && !cfg.configured -> Welcome(::settings)
-                    fresh -> Prompts(ime) {
+                    fresh || (pinned && conversation == null) -> Prompts(ime) {
                         vm.edit(vm.draft.text + it)
                         editor.requestFocus()
                         keyboard?.show()

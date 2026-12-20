@@ -10,4 +10,12 @@
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#AE4A0C</item>
     </style>
+    <style name="Theme.Hermes.Quick" parent="Theme.Hermes">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.32</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
+    </style>
 </resources>

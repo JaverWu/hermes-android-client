@@ -12,6 +12,12 @@ import java.io.ByteArrayOutputStream
 import com.hermes.chat.data.remote.Connection
 import com.hermes.chat.data.remote.Protocol
 import com.hermes.chat.ui.HomeModel
+import android.app.Notification
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import com.hermes.chat.quick.QuickCenter
 import kotlinx.coroutines.*
 import org.junit.*
 import org.junit.Assert.*
@@ -36,6 +42,7 @@ class DeviceTest {
 
     @After fun cleanup() = runBlocking {
         if (::vm.isInitialized) {
+            if (app.quick.selected.enabled) app.quick.configure(false)
             ids.forEach { app.engine.stop(it) }
             withTimeoutOrNull(5000) { while (app.engine.live.value.isNotEmpty()) delay(100) }
             ids.forEach { runCatching { app.engine.delete(it) } }
@@ -203,6 +210,104 @@ class DeviceTest {
         done(cid)
         assertEquals("context-ok", messages(cid).last().content)
         assertTrue(messages(cid).last().createdAt > future)
+    }
+
+    private fun enableCard(cid: String) {
+        check(app.packageName == "com.javerwu.hermes.lab")
+        if (Build.VERSION.SDK_INT >= 33 && !app.quick.granted) {
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(app.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        assertTrue(app.quick.granted)
+        app.quick.configure(true, cid)
+    }
+
+    private fun notification() = app.quick.manager.activeNotifications.firstOrNull { it.id == QuickCenter.CARD }?.notification
+    private fun action(label: String) = notification()?.actions?.firstOrNull { it.title.toString() == label }
+    private suspend fun cardState(stage: String, cid: String, f: suspend () -> Boolean) {
+        if (withTimeoutOrNull(13500) { while (!f()) delay(110); true } != true) {
+            val n = notification()
+            val m = messages(cid)
+            error("stage=$stage messages=${m.size}, live=${cid in app.engine.live.value}, card=" +
+                "${n?.extras?.getCharSequence(Notification.EXTRA_TITLE)} actions=${n?.actions?.map { it.title }}")
+        }
+    }
+
+    private fun reply(action: Notification.Action, text: String) {
+        val intent = Intent()
+        RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence(QuickCenter.INPUT, text) })
+        action.actionIntent.send(app, 0, intent)
+    }
+
+    @Test fun quickRepliesArePrivateAndPinnedAndDoNotReplay() = runBlocking {
+        val cid = id()
+        enableCard(cid)
+        cardState("initial", cid) { action("提问") != null }
+        val initial = action("提问")!!
+        if (Build.VERSION.SDK_INT >= 31) assertTrue(initial.isAuthenticationRequired)
+        assertEquals(Notification.VISIBILITY_SECRET, notification()!!.visibility)
+        assertTrue(notification()!!.flags and Notification.FLAG_LOCAL_ONLY != 0)
+        assertTrue(notification()!!.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        reply(initial, "hello")
+        cardState("reply", cid) { messages(cid).size == 2 && cid !in app.engine.live.value && action("追问") != null }
+        assertTrue(messages(cid).last().content.contains("你好"))
+        delay(700)
+        val n = notification()!!
+        assertTrue(n.flags and Notification.FLAG_FOREGROUND_SERVICE == 0)
+        val fields = listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT,
+            Notification.EXTRA_SUB_TEXT).map { n.extras.getCharSequence(it).toString() }
+        assertFalse(fields.any { it.contains("你好") || it.contains("hello") })
+        reply(initial, "stale-reply")
+        delay(500)
+        assertEquals(2, messages(cid).size)
+        val other = id()
+        send(other, "hello")
+        done(other)
+        assertEquals(cid, app.quick.selected.cid)
+        cardState("pinned", cid) { action("追问") != null }
+        val following = action("追问")!!
+        reply(following, "context")
+        cardState("follow-up", cid) {
+            val next = action("追问")
+            messages(cid).size == 4 && cid !in app.engine.live.value && next != null && next.actionIntent != following.actionIntent
+        }
+        assertEquals("context-ok", messages(cid).last().content)
+        assertEquals(2, messages(other).size)
+        val stale = action("追问")!!
+        val new = action("新对话")!!.actionIntent
+        new.send()
+        cardState("new-chat", cid) { app.quick.selected.cid != cid && action("提问") != null }
+        val fresh = app.quick.selected.cid
+        new.send()
+        reply(stale, "must-not-send")
+        delay(450)
+        assertEquals(fresh, app.quick.selected.cid)
+        assertTrue(messages(app.quick.selected.cid).isEmpty())
+        assertEquals(4, messages(cid).size)
+        app.quick.configure(false)
+        cardState("off", cid) { notification() == null }
+    }
+
+    @Test fun stopFromCardAndDoNotApproveOnLockscreen() = runBlocking {
+        val cid = id()
+        enableCard(cid)
+        cardState("idle", cid) { action("提问") != null }
+        reply(action("提问")!!, "slow")
+        cardState("active", cid) { messages(cid).lastOrNull()?.runId?.isNotBlank() == true && action("停止") != null }
+        assertNull(action("追问"))
+        assertTrue(notification()!!.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+        action("停止")!!.actionIntent.send()
+        cardState("after-stop", cid) { cid !in app.engine.live.value && action("追问") != null }
+        assertEquals("任务已停止", messages(cid).last().failure)
+        reply(action("追问")!!, "approve")
+        cardState("approval", cid) { messages(cid).last().requestJson.isNotEmpty() &&
+            notification()?.extras?.getCharSequence(Notification.EXTRA_TITLE) == "需要你的确认" }
+        val n = notification()!!
+        assertTrue(n.actions.all { it.title.toString() in listOf("小窗", "停止") })
+        assertFalse(n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().contains("echo"))
+        assertEquals(Notification.VISIBILITY_SECRET, n.visibility)
+        app.engine.stop(cid)
+        done(cid)
     }
 
     @Test fun composeSmokeAndSearch() {

@@ -14,7 +14,7 @@ if test "$(device shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')" 
     stage="迁移组件/transfer-api29.apk"
     stage_sha=__STAGE29__
 fi
-release="Hermes-2.0.0.apk"
+release="Hermes-2.1.0.apk"
 test -f "$stage" && test -f "$release" || fail "请将安装工具、正式版 APK 和迁移组件放在同一个目录。"
 printf '%s  %s\n' "$stage_sha" "$stage" __RELEASE__ "$release" | shasum -a 256 -c - >/dev/null || fail "安装包校验失败，已停止。"
 test "$(device get-state 2>/dev/null)" = "device" || fail "请连接一台手机，解锁并允许这台电脑进行 USB 调试。"

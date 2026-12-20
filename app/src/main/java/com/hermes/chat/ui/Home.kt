@@ -87,6 +87,7 @@ fun Home(vm: HomeModel) {
                     }
                 }
                 menu?.let { c -> ConversationMenu(vm, c, c.id in active) { menu = null } }
+                vm.quickTarget?.let { target -> QuickSettings(vm, target) { vm.quickTarget = null } }
             }
         }
         SnackbarHost(snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 12.dp, vertical = 55.dp).widthIn(max = 500.dp)) {
@@ -102,6 +103,7 @@ private fun History(vm: HomeModel, chats: List<ConversationEntity>, active: Map<
     var found by remember { mutableStateOf<List<MessageSearchRow>?>(emptyList()) }
     val q = query.trim()
     val list = rememberLazyListState()
+    val quick by vm.app.quick.state.collectAsStateWithLifecycle()
     val matching = remember(q, chats) { chats.filter { it.title.contains(q, ignoreCase = true) } }
     LaunchedEffect(drawer.currentValue) { if (drawer.isClosed) query = "" }
     LaunchedEffect(q, chats) {
@@ -179,6 +181,8 @@ private fun History(vm: HomeModel, chats: List<ConversationEntity>, active: Map<
                             if (pending != null) Text(pending.label, fontSize = 11.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, color = P.gold)
                         }
+                        if (quick.enabled && quick.cid == c.id) Icon(Icons.Rounded.NotificationsActive, "通知栏对话",
+                            Modifier.size(16.dp), tint = P.gold)
                         ActionIcon(Icons.Rounded.MoreHoriz, "管理对话", tint = P.muted, size = 19) { menu(c) }
                     }
                 }
@@ -239,6 +243,11 @@ private fun ConversationMenu(vm: HomeModel, c: ConversationEntity, busy: Boolean
                 maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
             NavRow(Icons.Rounded.Edit, "重命名", tail = {}) { dialog = "rename" }
             NavRow(Icons.Rounded.PushPin, if (c.pinned) "取消置顶" else "置顶对话", tail = {}) { vm.pin(c); close() }
+            val quick by vm.app.quick.state.collectAsStateWithLifecycle()
+            val pinned = quick.enabled && quick.cid == c.id
+            NavRow(Icons.Rounded.NotificationsActive, if (pinned) "已固定到通知栏" else "固定到通知栏", tail = {}) {
+                close(); vm.quickTarget = c.id
+            }
             NavRow(Icons.Rounded.FileDownload, "导出对话", tail = {}) { dialog = "export" }
             if (!busy) NavRow(Icons.Rounded.DeleteOutline, "删除对话", tint = P.red, tail = {}) { dialog = "delete" }
             Spacer(Modifier.height(14.dp))

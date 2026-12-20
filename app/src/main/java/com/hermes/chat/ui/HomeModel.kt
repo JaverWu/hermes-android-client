@@ -35,6 +35,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
     var cfg by mutableStateOf(Connection()); private set
     var connection by mutableStateOf(ConnectionState()); private set
     var target by mutableStateOf<String?>(null)
+    var quickTarget by mutableStateOf<String?>(null)
     var sending by mutableStateOf(false); private set
     var attaching by mutableStateOf(false); private set
     val receipt get() = store.migration
@@ -65,8 +66,14 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
             if (read.isFailure) alert("无法解锁保存的配置，请重新填写密钥。历史记录仍在本机")
             appearance = store.appearance
             val previous = store.current
-            open(previous.takeIf { it.isNotEmpty() && db.conversationDao().getById(it) != null }.orEmpty())
+            val pinned = app.quick.selected
+            open(previous.takeIf { it.isNotEmpty() && ((pinned.enabled && it == pinned.cid) ||
+                db.conversationDao().getById(it) != null) }.orEmpty())
             loaded = true
+            if (cfg.configured && store.migration.isNotEmpty() && !app.quick.introduced) {
+                quickTarget = ""
+                app.quick.introduced = true
+            }
             runCatching { cm.registerDefaultNetworkCallback(network) }
             check()
         }
@@ -77,7 +84,25 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onForeground() {
-        if (loaded) check()
+        if (loaded) {
+            check()
+            if (app.quick.selected.enabled) app.quick.refresh()
+        }
+    }
+
+    fun fromNotification(intent: android.content.Intent?) {
+        if (intent?.action == com.hermes.chat.quick.HermesTile.SETUP) {
+            quickTarget = ""
+            return
+        }
+        if (intent?.action != com.hermes.chat.quick.QuickCenter.OPEN) return
+        viewModelScope.launch {
+            snapshotFlow { loaded || bootIssue }.first { it }
+            if (bootIssue || !app.quick.valid(intent)) return@launch
+            val p = app.quick.selected
+            quickTarget = null
+            open(p.cid)
+        }
     }
 
     fun alert(message: String) { alerts.trySend(message) }
@@ -107,7 +132,10 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
         c.validated()
         withContext(Dispatchers.IO) { store.save(c, resetServer) }
         cfg = c
-        if (resetServer) open("")
+        if (resetServer) {
+            app.quick.newChat()
+            open("")
+        }
         engine.connected.value = null
         page = Page.CHAT
         check()

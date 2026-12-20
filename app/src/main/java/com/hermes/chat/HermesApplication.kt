@@ -10,6 +10,7 @@ import kotlinx.coroutines.*
 class HermesApplication : Application() {
     val database by lazy { AppDatabase.build(this) }
     val settings by lazy { SettingsRepository(this) }
+    val quick by lazy { com.hermes.chat.quick.QuickCenter(this) }
     val api by lazy { HermesApi() }
     val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val engine by lazy { ChatEngine(this) }
@@ -21,6 +22,7 @@ class HermesApplication : Application() {
                 LegacyImporter(this@HermesApplication, database, settings).importIfPresent()
                 database.conversationDao().count()
                 engine.recover()
+                if (quick.selected.enabled) quick.refresh()
             }
         }
     }

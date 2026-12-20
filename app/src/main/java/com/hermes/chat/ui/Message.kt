@@ -164,7 +164,7 @@ private fun copy(context: Context, text: String) {
 }
 
 @Composable
-private fun Dots() {
+internal fun Dots() {
     val clock = rememberInfiniteTransition(label = "回复中")
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         repeat(3) { i ->
@@ -269,7 +269,7 @@ private fun RichReply(text: String, font: Int, vm: HomeModel) {
 }
 
 @Composable
-private fun Markdown(text: String, font: Int) {
+internal fun Markdown(text: String, font: Int) {
     val p = P
     val context = LocalContext.current
     var url by remember { mutableStateOf("") }
