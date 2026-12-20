@@ -256,7 +256,11 @@ class DeviceTest {
                 val rendered = layout!!.apply(ui.activity, android.widget.FrameLayout(ui.activity))
                 val label = rendered.findViewById<android.widget.TextView>(R.id.prompt_label)
                 assertEquals("问问 Hermes…", label.text.toString())
-                assertTrue(rendered.findViewById<android.view.View>(R.id.quick_input).hasOnClickListeners())
+                val field = rendered.findViewById<android.view.ViewGroup>(R.id.quick_input)
+                assertSame(label, field.getChildAt(0))
+                assertEquals(2, field.childCount)
+                assertTrue(field.getChildAt(1) is android.widget.ImageView)
+                assertTrue(field.hasOnClickListeners())
             }
             ui.activity.startActivity(app.quick.miniIntent(p, writing = true))
         }

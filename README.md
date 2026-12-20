@@ -1,6 +1,10 @@
-# Hermes for Android · 2.2.0
+# Hermes for Android · 2.2.1
 
 一款连接个人 Hermes 小主机的原生 Android 客户端。Kotlin、Jetpack Compose、Material 3、Room 和 OkHttp。支持 Android 10 及以上。兼容目标是 [Hermes Agent API Server](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/api_server.py)。
+
+## 2.2.1 更新
+
+去掉了通知输入栏内重复的头像。收起和展开时均保留系统提供的应用图标，点输入栏任意位置都能唤起小窗和键盘。2.x 可直接覆盖升级。
 
 ## 2.2 新增
 
