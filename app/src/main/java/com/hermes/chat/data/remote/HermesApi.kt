@@ -1,350 +1,267 @@
 package com.hermes.chat.data.remote
 
-import android.util.Log
 import com.hermes.chat.data.model.ApprovalRequest
 import com.hermes.chat.data.model.ChatMessage
-import com.hermes.chat.data.model.ToolProgressEvent
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
+import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
+import java.io.IOException
+import java.net.Proxy
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
-/**
- * Hermes 后端客户端。
- *
- * 对接 Hermes Agent 的 API Server（默认 8642 端口），支持两种对话模式：
- *  1) 普通流式：POST /v1/chat/completions（stream:true），SSE 事件包括
- *     - 文本增量：`data: {"choices":[{"delta":{"content":"..."}}]}`（以 `data: [DONE]` 结束）
- *     - 思考流：delta 中的 `reasoning_content` / `reasoning` / `thinking` 字段
- *     - 工具进度：`event: hermes.tool.progress` + data `{id,emoji,title,status,preview}`
- *     - 推理可用：`event: reasoning.available`
- *     - 审批请求：`event: approval_request`
- *  2) 长运行模式：POST /v1/runs 创建任务，再用 GET /v1/runs/{id}/events 订阅结构化事件流，
- *     适合后台任务。事件格式与普通流式一致，故两套路径共用 [streamLoop] 分发。
- *
- * 认证：请求头统一带 `Authorization: Bearer <API_SERVER_KEY>`。
- */
-class HermesApi {
+class HermesApi(client: OkHttpClient = OkHttpClient()) {
+    private val remote = client.newBuilder()
+        .followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(110, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS).build()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS) // 空闲 2 分钟视为死连接，触发 SocketTimeoutException → 重试
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(300, TimeUnit.SECONDS) // 整轮调用 5 分钟封顶，防无限挂起
-        .pingInterval(30, TimeUnit.SECONDS) // HTTP/2 保活 + 探测死连接
-        .retryOnConnectionFailure(true)
-        .build()
+    private val local = remote.newBuilder().proxy(Proxy.NO_PROXY)
+        .dns(object : Dns {
+            override fun lookup(hostname: String) =
+                Dns.SYSTEM.lookup(hostname).filter(::privateAddress).ifEmpty { throw UnknownHostException() }
+        }).build()
 
-    // ===================== 普通流式对话 =====================
+    private fun http(ep: Endpoint) = if (ep.route == Route.LAN && !ep.base.isHttps) local else remote
 
-    suspend fun streamChat(
-        baseUrl: String,
-        apiKey: String,
-        model: String = "hermes-agent",
-        messages: List<ChatMessage>,
-        onDelta: (String) -> Unit,
-        onThinking: (String) -> Unit = {},
-        onStatus: (eventType: String, data: String) -> Unit = { _, _ -> },
-        onToolProgress: (ToolProgressEvent) -> Unit = {},
-        onApproval: (ApprovalRequest) -> Unit,
-        onDone: () -> Unit,
-        onError: (Throwable) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        try {
-            val url = normalizeChatCompletionsUrl(baseUrl)
-            val request = buildRequest(url, apiKey, buildBody(model, messages))
-            streamLoop(request, onDelta, onThinking, onStatus, onToolProgress, onApproval, onDone, onError)
-        } catch (e: Exception) {
-            onError(e)
-        }
-    }
-
-    // ===================== 长运行模式（/v1/runs） =====================
-
-    /** 创建一次 run，通过 [onRunId] 返回 run id。 */
-    suspend fun createRun(
-        baseUrl: String,
-        apiKey: String,
-        model: String = "hermes-agent",
-        messages: List<ChatMessage>,
-        onRunId: (String) -> Unit,
-        onError: (Throwable) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        try {
-            val url = normalizeRunsUrl(baseUrl)
-            val request = buildRequest(url, apiKey, buildBody(model, messages))
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                onError(java.io.IOException("HTTP ${response.code}: ${response.body?.string().orEmpty()}"))
-                return@withContext
+    private fun request(cfg: Connection, ep: Endpoint, vararg path: String): Request.Builder =
+        Request.Builder().url(ep.url(*path)).header("Accept", "application/json")
+            .header("Authorization", "Bearer ${cfg.apiKey}").apply {
+                if (ep.route == Route.TUNNEL && cfg.cfId.isNotBlank()) {
+                    header("CF-Access-Client-Id", cfg.cfId)
+                    header("CF-Access-Client-Secret", cfg.cfSecret)
+                }
             }
-            val json = JSONObject(response.body?.string().orEmpty())
-            val id = json.optString("id", "")
-            if (id.isBlank()) onError(java.io.IOException("Hermes 未返回 run id"))
-            else onRunId(id)
-        } catch (e: Exception) {
-            onError(e)
-        }
-    }
 
-    /** 订阅某个 run 的事件流（GET /v1/runs/{id}/events），事件分发与普通流式一致。 */
-    suspend fun subscribeRunEvents(
-        baseUrl: String,
-        apiKey: String,
-        runId: String,
-        onDelta: (String) -> Unit,
-        onThinking: (String) -> Unit = {},
-        onStatus: (eventType: String, data: String) -> Unit = { _, _ -> },
-        onToolProgress: (ToolProgressEvent) -> Unit = {},
-        onApproval: (ApprovalRequest) -> Unit,
-        onDone: () -> Unit,
-        onError: (Throwable) -> Unit
-    ) = withContext(Dispatchers.IO) {
+    // Cancel the socket immediately, including while a blocking stream read is waiting for data.
+    private suspend fun <T> execute(
+        ep: Endpoint, req: Request, timeoutMs: Long = 0, use: suspend (Response) -> T
+    ): T = withContext(Dispatchers.IO) {
+        val call = http(ep).newCall(req)
+        if (timeoutMs > 0) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
         try {
-            val url = normalizeRunEventsUrl(baseUrl, runId)
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("Authorization", "Bearer $apiKey")
-                .addHeader("Accept", "text/event-stream")
-                .get()
-                .build()
-            streamLoop(request, onDelta, onThinking, onStatus, onToolProgress, onApproval, onDone, onError)
-        } catch (e: Exception) {
-            onError(e)
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw Status(response.code, ep.route)
+                if (response.header("Content-Type").orEmpty().contains("text/html", true)) {
+                    throw Problem(if (ep.route == Route.TUNNEL) "收到网页，请确认 Tunnel 指向 API Server 并检查 Access"
+                        else "收到网页，请使用 API Server 端口")
+                }
+                use(response)
+            }
+        } catch (e: IOException) {
+            // OkHttp wakes a cancelled blocking read with SocketException. Keep coroutine cancellation
+            // distinct, so the engine can stop the remote run and avoid a spurious network error.
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            watcher.cancel()
         }
     }
 
-    // ===================== SSE 核心循环 =====================
+    private fun Response.json(limit: Long = 4_194_304): JSONObject {
+        val body = body ?: throw Problem("服务器没有返回数据")
+        val source = body.source()
+        if (source.request(limit + 1)) throw Problem("服务器返回的数据过大")
+        return runCatching { JSONObject(source.readUtf8()) }.getOrElse {
+            throw Problem("回复格式不正确，请确认连接的是 Hermes API Server")
+        }
+    }
 
-    private suspend fun streamLoop(
-        request: Request,
-        onDelta: (String) -> Unit,
-        onThinking: (String) -> Unit,
-        onStatus: (eventType: String, data: String) -> Unit,
-        onToolProgress: (ToolProgressEvent) -> Unit,
-        onApproval: (ApprovalRequest) -> Unit,
-        onDone: () -> Unit,
-        onError: (Throwable) -> Unit
+    // Prevent transparent retries (including a 503 Retry-After: 0) for requests that may run tools.
+    private fun JSONObject.body(): RequestBody {
+        val delegate = toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        if (delegate.contentLength() > 9_990_000L) throw Problem("消息和附件合计过大，请拆分发送")
+        return object : RequestBody() {
+            override fun contentType() = delegate.contentType()
+            override fun contentLength() = delegate.contentLength()
+            override fun writeTo(sink: okio.BufferedSink) = delegate.writeTo(sink)
+            override fun isOneShot() = true
+        }
+    }
+
+    /** Probe without a prompt. An unreachable endpoint can fall back BEFORE the first POST only. */
+    suspend fun choose(cfg: Connection, fastLan: Boolean = true): Ready {
+        val candidates = cfg.candidates()
+        var last: IOException? = null
+        for (ep in candidates) {
+            try {
+                return probe(cfg, ep, fastLan && ep.route == Route.LAN && candidates.size > 1)
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                last = e
+            }
+        }
+        throw last ?: Problem("尚未设置连接")
+    }
+
+    suspend fun probe(cfg: Connection, ep: Endpoint, fast: Boolean = false): Ready {
+        val started = System.nanoTime()
+        val timeout = if (fast) 1500L else 8000L
+        // Do not present a bearer token to a random host on a different Wi-Fi network.
+        // A public health response is a compatibility check, not TLS authentication.
+        if (!ep.base.isHttps) {
+            val health = Request.Builder().url(ep.url("health")).build()
+            val check = try {
+                execute(ep, health, timeout) { it.json(65536) }
+            } catch (e: Status) {
+                if (e.code != 404) throw e
+                execute(ep, Request.Builder().url(ep.base.newBuilder()
+                    .removePathSegment(ep.base.pathSize - 1).addPathSegment("health").build()).build(), timeout) { it.json(65536) }
+            }
+            if (check.str("platform") != "hermes-agent" || check.str("status") !in listOf("ok", "healthy")) {
+                throw Problem("局域网设备未通过 Hermes 健康检查，未发送密钥")
+            }
+        }
+        val cap = try {
+            execute(ep, request(cfg, ep, "capabilities").build(), timeout) { it.json(524288) }
+        } catch (e: Status) {
+            if (e.code != 404 && e.code != 405) throw e
+            null
+        }
+        val features = cap?.optJSONObject("features")
+        val models = if (cap?.str("platform") == "hermes-agent" && cap.str("model").isNotBlank()) {
+            listOf(cap.str("model"))
+        } else {
+            val array = execute(ep, request(cfg, ep, "models").build(), timeout) {
+                it.json(1_048_576).optJSONArray("data")
+            } ?: throw Problem("未识别到模型列表，请检查 API 地址")
+            (0 until array.length()).mapNotNull { array.optJSONObject(it)?.str("id") }.filter(String::isNotBlank)
+        }
+        if (models.isEmpty()) throw Problem("服务在线，但没有可用模型")
+        val runs = features?.optBoolean("run_submission") == true && features.optBoolean("run_events_sse")
+                && features.optBoolean("run_status")
+        return Ready(ep, runs, models, (System.nanoTime() - started) / 1_000_000,
+            features?.optJSONObject("runs_idempotency")?.optBoolean("supported") == true)
+    }
+
+    suspend fun create(
+        cfg: Connection, ready: Ready, turns: List<ChatMessage>, session: String, requestId: String
+    ): String {
+        val payload = runBody(cfg, ready, turns, session)
+        val req = request(cfg, ready.endpoint, "runs").header("Idempotency-Key", requestId)
+            .post(payload.body()).build()
+        val result = execute(ready.endpoint, req, 60_000) { it.json() }
+        return result.str("run_id").ifEmpty { result.str("id") }.checkedId()
+    }
+
+    suspend fun state(cfg: Connection, ep: Endpoint, run: String): JSONObject {
+        val req = request(cfg, ep, "runs", run.checkedId()).build()
+        return execute(ep, req, 15000) { it.json() }
+    }
+
+    suspend fun stop(cfg: Connection, ep: Endpoint, run: String) {
+        val req = request(cfg, ep, "runs", run.checkedId(), "stop").post(JSONObject().body()).build()
+        execute(ep, req, 8000) { Unit }
+    }
+
+    suspend fun answer(cfg: Connection, ep: Endpoint, ask: ApprovalRequest, answer: String) {
+        val clarify = ask.kind == "clarify"
+        if (answer.isBlank() || (!clarify && (answer !in ask.options || answer !in setOf("once", "session", "deny")))) {
+            throw Problem("此选项已不可用")
+        }
+        val data = JSONObject().put(if (clarify) "answer" else "choice", answer)
+        if (ask.id.isNotBlank()) data.put("request_id", ask.id)
+        val req = request(cfg, ep, "runs", ask.run.checkedId(), if (clarify) "clarify" else "approval")
+            .post(data.body()).build()
+        execute(ep, req, 12000) { Unit }
+    }
+
+    suspend fun watch(
+        cfg: Connection, ep: Endpoint, run: String, seq: Long, emit: suspend (Signal, Long?) -> Unit
     ) {
-        try {
-            Log.i("HermesApi", "streamLoop starting")
-            consumeSse(request) { eventType, data ->
-                when {
-                    eventType == "approval_request" ->
-                        parseApproval(data)?.let { onApproval(it) }
-                    eventType == "hermes.tool.progress" ->
-                        parseToolProgress(data)?.let { onToolProgress(it) }
-                    eventType == "message.delta" -> {
-                        // 部分网关以命名事件推送文本增量（OpenAI 兼容 JSON 或裸文本）
-                        val content = parseContentDelta(data)
-                        if (content != null) onDelta(content)
-                        else if (data.isNotBlank()) onDelta(data)
-                        parseThinkingDelta(data)?.let { onThinking(it) }
-                    }
-                    eventType == "reasoning.available" ->
-                        onStatus(eventType, data)
-                    eventType != null ->
-                        onStatus(eventType, data)
-                    else -> {
-                        parseContentDelta(data)?.let { onDelta(it) }
-                        parseThinkingDelta(data)?.let { onThinking(it) }
-                    }
-                }
-            }
-            Log.i("HermesApi", "streamLoop completed normally → onDone")
-            onDone()
-        } catch (e: Exception) {
-            Log.i("HermesApi", "streamLoop error: ${e.javaClass.simpleName}: ${e.message}")
-            onError(e)
-        }
+        val req = request(cfg, ep, "runs", run.checkedId(), "events").apply {
+            if (seq >= 0) header("Last-Event-ID", seq.toString())
+        }.header("Accept", "text/event-stream").build()
+        stream(ep, req, run, seq, emit)
     }
 
-    /** 读取 SSE：`event:` 设置事件类型，`data:` 回调 (eventType, data)。`data: [DONE]` 结束循环。 */
-    private fun consumeSse(request: Request, onEvent: (eventType: String?, data: String) -> Unit) {
-        Log.i("HermesApi", "SSE execute → ${request.url}")
-        val response = client.newCall(request).execute()
-        Log.i("HermesApi", "SSE response HTTP ${response.code}")
-        if (!response.isSuccessful) {
-            throw java.io.IOException("HTTP ${response.code}: ${response.body?.string().orEmpty()}")
-        }
-        val source = response.body!!.source()
-        var eventType: String? = null
-        var lineCount = 0
-        var dataEventCount = 0 // 实际收到的 data: 事件数，用于检测空流
-        while (true) {
-            val line = source.readUtf8Line() ?: break
-            lineCount++
-            if (line.isEmpty()) continue
-            if (line.startsWith(":")) continue // SSE 注释 / 心跳
-            if (line.startsWith("event:")) {
-                eventType = line.substring(6).trim()
-                continue
-            }
-            if (line.startsWith("data:")) {
-                val data = line.substring(5).trim()
-                if (data == "[DONE]") {
-                    Log.i("HermesApi", "SSE received [DONE] after $lineCount lines, $dataEventCount data events")
-                    return
-                }
-                dataEventCount++
-                if (lineCount <= 5) Log.i("HermesApi", "SSE line: $line")
-                onEvent(eventType, data)
-                eventType = null
-            }
-        }
-        Log.i("HermesApi", "SSE stream ended after $lineCount lines, $dataEventCount data events (readUtf8Line returned null)")
-        // 空流检测：连接被关闭但没收到任何 data: 行，说明是异常断开而非正常结束。
-        // 抛出异常走 onError 路径触发重试，而不是被当成成功（onDone → finalizeTurn 删除占位消息）。
-        if (dataEventCount == 0) {
-            throw java.io.IOException("SSE stream ended without any data")
-        }
+    suspend fun chat(
+        cfg: Connection, ready: Ready, turns: List<ChatMessage>, emit: suspend (Signal, Long?) -> Unit
+    ) {
+        val req = request(cfg, ready.endpoint, "chat", "completions")
+            .header("Accept", "text/event-stream")
+            .post(chatBody(cfg, ready, turns).body()).build()
+        stream(ready.endpoint, req, "", -1, emit)
     }
 
-    // ===================== 请求构造 =====================
-
-    private fun buildRequest(url: String, apiKey: String, body: String): Request =
-        Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .addHeader("Accept", "text/event-stream")
-            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
-    private fun buildBody(model: String, messages: List<ChatMessage>): String {
-        val arr = JSONArray()
-        messages.forEach { m ->
-            val obj = JSONObject().put("role", m.role)
-            if (m.attachments.isEmpty()) {
-                // 无附件：保持 OpenAI 兼容的纯文本 content
-                obj.put("content", m.content)
+    private suspend fun stream(
+        ep: Endpoint, req: Request, run: String, from: Long, emit: suspend (Signal, Long?) -> Unit
+    ) {
+        execute(ep, req) { response ->
+            var terminal = false
+            var seq = from
+            suspend fun record(frame: Frame): Boolean {
+                currentCoroutineContext().ensureActive()
+                val n = frame.seq ?: if (run.isNotBlank()) runCatching {
+                    (JSONObject(frame.data).opt("seq") as? Number)?.toLong()
+                }.getOrNull() else null
+                if (n != null && n <= seq) return true
+                if (n != null) seq = n
+                val signals = Wire.parse(frame, run)
+                for ((i, signal) in signals.withIndex()) {
+                    emit(signal, n.takeIf { i == signals.lastIndex })
+                    if (signal is Signal.Final || signal is Signal.Failure) {
+                        terminal = true
+                        return false
+                    }
+                }
+                return true
+            }
+            if (run.isEmpty() && response.header("Content-Type").orEmpty().contains("application/json", true)) {
+                val json = response.json()
+                record(Frame("", json.toString(), null))
+                if (!terminal && json.optJSONArray("choices")?.optJSONObject(0)?.has("message") == true) {
+                    emit(Signal.Final(null), null)
+                    terminal = true
+                }
             } else {
-                // 多模态：content 为 part 数组（文本 + 图片/文件）
-                val parts = JSONArray()
-                if (m.content.isNotBlank()) {
-                    parts.put(JSONObject().put("type", "text").put("text", m.content))
-                }
-                m.attachments.forEach { att ->
-                    if (att.mime.startsWith("image/")) {
-                        parts.put(
-                            JSONObject().put("type", "image_url").put(
-                                "image_url", JSONObject().put("url", att.dataUri())
-                            )
-                        )
-                    } else {
-                        parts.put(
-                            JSONObject().put("type", "file").put(
-                                "file", JSONObject()
-                                    .put("filename", att.name)
-                                    .put("file_data", att.dataUri())
-                            )
-                        )
-                    }
-                }
-                obj.put("content", parts)
+                val body = response.body ?: throw Problem("服务未返回消息")
+                frames(body.source(), ::record)
             }
-            arr.put(obj)
-        }
-        return JSONObject().apply {
-            put("model", model.ifBlank { "hermes-agent" })
-            put("stream", true)
-            put("messages", arr)
-        }.toString()
-    }
-
-    // ===================== URL 归一化 =====================
-
-    private fun normalizeChatCompletionsUrl(raw: String): String {
-        var u = raw.trim().trimEnd('/')
-        if (u.isBlank()) return u
-        if (u.endsWith("/chat/completions")) return u
-        if (u.endsWith("/v1")) return "$u/chat/completions"
-        if (u.contains("/v1")) {
-            u = u.substringBefore("/v1") + "/v1"
-            return "$u/chat/completions"
-        }
-        return "$u/v1/chat/completions"
-    }
-
-    private fun normalizeRunsUrl(raw: String): String {
-        var u = raw.trim().trimEnd('/')
-        if (u.endsWith("/runs")) return u
-        u = if (u.contains("/v1")) u.substringBefore("/v1") + "/v1" else "$u/v1"
-        return "$u/runs"
-    }
-
-    private fun normalizeRunEventsUrl(raw: String, runId: String): String {
-        var u = raw.trim().trimEnd('/')
-        u = if (u.contains("/v1")) u.substringBefore("/v1") + "/v1" else "$u/v1"
-        return "$u/runs/$runId/events"
-    }
-
-    // ===================== 字段解析 =====================
-
-    private fun parseContentDelta(data: String): String? {
-        return try {
-            val obj = JSONObject(data)
-            val choices = obj.optJSONArray("choices") ?: return null
-            if (choices.length() == 0) return null
-            val delta = choices.getJSONObject(0).optJSONObject("delta") ?: return null
-            delta.opt("content") as? String
-        } catch (_: Exception) {
-            null
+            if (!terminal) throw Problem("回复中途断开")
         }
     }
-
-    private fun parseThinkingDelta(data: String): String? {
-        return try {
-            val obj = JSONObject(data)
-            val choices = obj.optJSONArray("choices") ?: return null
-            if (choices.length() == 0) return null
-            val delta = choices.getJSONObject(0).optJSONObject("delta") ?: return null
-            (delta.opt("reasoning_content") as? String)
-                ?: (delta.opt("reasoning") as? String)
-                ?: (delta.opt("thinking") as? String)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseToolProgress(data: String): ToolProgressEvent? = try {
-        val o = JSONObject(data)
-        // 尝试从 name/tool/function 字段获取工具标识名，作为 title 的补充
-        val toolName = o.optString("name", o.optString("tool", o.optString("function", "")))
-        val rawTitle = o.optString("title", "")
-        val title = when {
-            rawTitle.isNotBlank() && toolName.isNotBlank() -> "$toolName · $rawTitle"
-            rawTitle.isNotBlank() -> rawTitle
-            toolName.isNotBlank() -> toolName
-            else -> "工具调用"
-        }
-        ToolProgressEvent(
-            id = o.optString("id", UUID.randomUUID().toString()),
-            emoji = o.optString("emoji", "\uD83D\uDD27"),
-            title = title,
-            status = o.optString("status", "started"),
-            preview = o.optString("preview", "")
-        )
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun parseApproval(data: String): ApprovalRequest? =
-        try {
-            val obj = JSONObject(data)
-            val id = obj.optString("id", UUID.randomUUID().toString())
-            val title = obj.optString("title", "需要你的确认")
-            val detail = obj.optString("detail", "")
-            val arr = obj.optJSONArray("options") ?: JSONArray()
-            val opts = (0 until arr.length())
-                .mapNotNull { i -> arr.optString(i, "").takeIf { it.isNotBlank() } }
-            if (opts.isEmpty()) null else ApprovalRequest(id, title, detail, opts)
-        } catch (_: Exception) {
-            null
-        }
 }
+
+internal fun runBody(cfg: Connection, ready: Ready, turns: List<ChatMessage>, session: String): JSONObject =
+    JSONObject().apply {
+        put("model", cfg.model.ifBlank { ready.models.first() })
+        put("session_id", session)
+        put("input", turns.last().content)
+        if (cfg.prompt.isNotBlank()) put("instructions", cfg.prompt)
+        val previous = turns.dropLast(1)
+        if (previous.isNotEmpty()) put("conversation_history", JSONArray().apply {
+            previous.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) }
+        })
+    }
+
+internal fun chatBody(cfg: Connection, ready: Ready, turns: List<ChatMessage>): JSONObject =
+    JSONObject().apply {
+        put("model", cfg.model.ifBlank { ready.models.first() })
+        put("stream", true)
+        put("messages", JSONArray().apply {
+            if (cfg.prompt.isNotBlank()) put(JSONObject().put("role", "system").put("content", cfg.prompt))
+            for (turn in turns) {
+                val item = JSONObject().put("role", turn.role)
+                if (turn.attachments.isEmpty()) item.put("content", turn.content)
+                else {
+                    val parts = JSONArray()
+                    if (turn.content.isNotBlank()) parts.put(JSONObject().put("type", "text").put("text", turn.content))
+                    for (file in turn.attachments) {
+                        parts.put(JSONObject().put("type", "image_url")
+                            .put("image_url", JSONObject().put("url", file.dataUri())))
+                    }
+                    item.put("content", parts)
+                }
+                put(item)
+            }
+        })
+    }

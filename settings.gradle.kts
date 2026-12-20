@@ -2,11 +2,11 @@ pluginManagement {
     repositories {
         google {
             content {
-                includeGroupByRegex(".*google.*")
-                includeGroupByRegex(".*android.*")
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("androidx.*")
+                includeGroup("com.google.testing.platform")
             }
         }
-        google()
         mavenCentral()
         gradlePluginPortal()
     }
@@ -15,10 +15,15 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("androidx.*")
+                includeGroupByRegex("com\\.google\\.android.*")
+            }
+        }
         mavenCentral()
     }
 }
-
 rootProject.name = "HermesChat"
 include(":app")

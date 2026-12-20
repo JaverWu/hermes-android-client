@@ -38,7 +38,13 @@ data class MessageEntity(
     val isStreaming: Boolean = false,
     /** 附件列表 JSON（见 [Attachment]）。仅 user 消息有意义，空串表示无附件。 */
     @ColumnInfo(defaultValue = "")
-    val attachmentsJson: String = ""
+    val attachmentsJson: String = "",
+    @ColumnInfo(defaultValue = "") val runId: String = "",
+    @ColumnInfo(defaultValue = "-1") val wireSeq: Long = -1,
+    @ColumnInfo(defaultValue = "") val failure: String = "",
+    @ColumnInfo(defaultValue = "") val requestJson: String = "",
+    @ColumnInfo(defaultValue = "") val route: String = "",
+    @ColumnInfo(defaultValue = "0") val resumable: Boolean = false
 ) {
     fun options(): List<String> =
         if (optionsJson.isBlank()) emptyList()

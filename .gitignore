@@ -32,3 +32,10 @@ API server_files/
 
 # ===== Screenshot test artifacts =====
 screenshot*.png
+*.jks
+*.keystore
+*.p12
+keystore.properties
+.idea/
+.kotlin/
+captures/

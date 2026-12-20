@@ -1,29 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-    <!-- 需要联网访问 Hermes 后端 -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 前台 Service：发完消息后继续在后台接收流式回复 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- Android 13+ 本地通知（"回复了你"提示） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- WakeLock：切后台/锁屏时保持 CPU 唤醒，确保 SSE 流式回复能被及时读取 -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- 请求电池优化白名单：后台 SSE 不被 Doze 杀 -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Android 9+ 明文流量默认禁止，调试本地后端时可放开（仅 debug 生效） -->
     <application
         android:name=".HermesApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/extraction"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
-        android:theme="@style/Theme.HermesChat">
-        <activity
-            android:name=".ui.conversations.ConversationsActivity"
+        android:theme="@style/Theme.Hermes">
+        <activity android:name=".MainActivity"
+            android:launchMode="singleTop"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -31,27 +24,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".ui.chat.ChatActivity"
-            android:exported="false"
-            android:parentActivityName=".ui.conversations.ConversationsActivity"
-            android:windowSoftInputMode="adjustResize" />
-
-        <!-- 前台 Service：承接对话流式接收，发完消息即可切走/锁屏，回复照样落库并弹通知 -->
-        <service
-            android:name=".ui.chat.RunWatcherService"
-            android:exported="false"
+        <service android:name=".ReplyService" android:exported="false"
             android:foregroundServiceType="dataSync" />
-
-        <!-- 通知栏 RemoteInput 回复接收器 -->
-        <receiver
-            android:name=".ui.chat.NotificationReplyReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.hermes.chat.action.REPLY" />
-                <action android:name="com.hermes.chat.action.CLEAR_MESSAGES" />
-            </intent-filter>
-        </receiver>
     </application>
-
 </manifest>

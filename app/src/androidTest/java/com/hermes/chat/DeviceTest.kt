@@ -1,0 +1,224 @@
+package com.hermes.chat
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.hermes.chat.data.preferences.Draft
+import com.hermes.chat.data.local.TranscriptArchive
+import com.hermes.chat.data.local.AppDatabase
+import androidx.room.Room
+import java.io.ByteArrayOutputStream
+import com.hermes.chat.data.remote.Connection
+import com.hermes.chat.data.remote.Protocol
+import com.hermes.chat.ui.HomeModel
+import kotlinx.coroutines.*
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+
+/** Dedicated .lab applicationId and localhost fixture. Never runs in the installed personal app. */
+@RunWith(AndroidJUnit4::class)
+class DeviceTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private lateinit var vm: HomeModel
+    private val app get() = vm.app
+    private val config = Connection(lan = "http://127.0.0.1:18642", apiKey = "lab-only", allowLanHttp = true)
+    private val ids = mutableSetOf<String>()
+
+    @Before fun start() {
+        ui.runOnIdle { vm = ViewModelProvider(ui.activity)[HomeModel::class.java] }
+        ui.waitUntil(15000) { vm.loaded }
+        assertTrue(app.packageName.endsWith(".lab"))
+        runBlocking { app.api.choose(config); withContext(Dispatchers.Main) { vm.save(config); vm.open("") } }
+        ui.waitUntil(15000) { app.engine.connected.value != null }
+    }
+
+    @After fun cleanup() = runBlocking {
+        if (::vm.isInitialized) {
+            ids.forEach { app.engine.stop(it) }
+            withTimeoutOrNull(5000) { while (app.engine.live.value.isNotEmpty()) delay(100) }
+            ids.forEach { runCatching { app.engine.delete(it) } }
+            withContext(Dispatchers.Main) { vm.open("") }
+        }
+    }
+
+    private fun id() = newId().also { ids.add(it) }
+    private suspend fun send(cid: String, text: String) { app.engine.send(cid, Draft(text)) }
+    private suspend fun messages(cid: String) = app.database.messageDao().snapshot(cid)
+    private suspend fun waitFor(f: suspend () -> Boolean) = withTimeout(16000) { while (!f()) delay(75) }
+    private suspend fun done(cid: String) = waitFor { cid !in app.engine.live.value }
+
+    @Test fun isolatedConversationsRejectDoubleSendAndStop() = runBlocking {
+        val slow = id()
+        val fast = id()
+        send(slow, "slow")
+        val duplicate = runCatching { send(slow, "slow") }
+        assertTrue(duplicate.isFailure)
+        send(fast, "hello")
+        done(fast)
+        assertTrue(messages(fast).last().content.contains("你好"))
+        assertEquals(2, messages(slow).size)
+        assertTrue(messages(slow).last().isStreaming)
+        waitFor { messages(slow).last().runId.isNotBlank() }
+        app.engine.stop(slow)
+        done(slow)
+        assertEquals("任务已停止", messages(slow).last().failure)
+        assertFalse(messages(slow).last().isStreaming)
+        send(slow, "hi")
+        done(slow)
+        assertEquals(4, messages(slow).size)
+        assertTrue(messages(slow).last().content.contains("Hermes"))
+    }
+
+    @Test fun runInterruptionAndFailedOutput() = runBlocking {
+        val cid = id()
+        send(cid, "drop")
+        done(cid)
+        val m = messages(cid)
+        assertEquals(2, m.size)
+        assertEquals("中断后完整取回，没有二次发送。",m.last().content)
+        assertTrue(m.last().failure.isBlank())
+        send(cid, "failure")
+        done(cid)
+        val failed = messages(cid).last()
+        assertTrue(failed.failure.isNotEmpty())
+        assertEquals("已收到部分结果",failed.content)
+        assertFalse(failed.isStreaming)
+    }
+
+    @Test fun compatibleChatKeepsPartialAndCanSendAgain() = runBlocking {
+        val cid = id()
+        withContext(Dispatchers.Main) { vm.save(config.copy(protocol = Protocol.CHAT)) }
+        send(cid,"abort")
+        done(cid)
+        val partial = messages(cid).last()
+        assertEquals("普通流式", partial.content)
+        assertTrue(partial.failure.isNotEmpty())
+        send(cid,"hi")
+        done(cid)
+        assertEquals("普通流式对话成功。", messages(cid).last().content)
+    }
+
+    @Test fun approvalBoundToCorrectTask() = runBlocking {
+        val cid = id()
+        send(cid,"approve")
+        waitFor { messages(cid).last().requestJson.isNotEmpty() }
+        val m = messages(cid).last()
+        assertTrue(runCatching { app.engine.answer(m,"always") }.isFailure)
+        app.engine.answer(m, "once")
+        done(cid)
+        assertTrue(messages(cid).last().requestJson.isBlank())
+        assertTrue(runCatching { app.engine.answer(m,"once") }.isFailure)
+        assertEquals("测试操作已确认。",messages(cid).last().content)
+    }
+
+    @Test fun draftRestoreAndEncryptedConnection() = runBlocking {
+        val first = id()
+        val second = id()
+        send(first,"hi")
+        send(second,"hello")
+        done(first); done(second)
+        withContext(Dispatchers.Main) {
+            vm.open(first); vm.edit("仍然在这里")
+            vm.open(second); assertTrue(vm.draft.empty)
+            vm.open(first); assertEquals("仍然在这里",vm.draft.text)
+        }
+        assertEquals(config, app.settings.connection())
+        val prefs = app.getSharedPreferences("hermes_native", 0)
+        val saved = prefs.getString("sealed","").orEmpty()
+        assertTrue(saved.isNotBlank())
+        assertFalse(saved.contains("lab-only") || saved.contains("127.0.0.1"))
+        app.engine.delete(first)
+        assertTrue(app.settings.draft(first).empty)
+        assertTrue(messages(first).isEmpty())
+        assertFalse(messages(second).isEmpty())
+    }
+
+    @Test fun encryptedBackupRestoreIsAtomicAndIdempotent() = runBlocking {
+        val cid = id()
+        send(cid, "hello")
+        done(cid)
+        val before = messages(cid)
+        val bytes = ByteArrayOutputStream()
+        val pass = "fixture-passphrase".toCharArray()
+        val total = TranscriptArchive.backup(app.database, pass, bytes)
+        val copy = bytes.toByteArray()
+        assertFalse(String(copy).contains("hello"))
+        val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build()
+        try {
+            val wrong = runCatching { TranscriptArchive.restore(db,"not-the-password".toCharArray(),copy.inputStream(),"primary") }
+            assertTrue(wrong.isFailure)
+            assertEquals(0L,db.conversationDao().count())
+            val changed = copy.clone().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+            assertTrue(runCatching { TranscriptArchive.restore(db,pass,changed.inputStream(),"primary") }.isFailure)
+            assertEquals(0L,db.conversationDao().count())
+            assertEquals(total to 0,TranscriptArchive.restore(db,pass,copy.inputStream(),"primary"))
+            assertEquals(0 to total,TranscriptArchive.restore(db,pass,copy.inputStream(),"primary"))
+            assertEquals(before.map { it.content }, db.messageDao().snapshot(cid).map { it.content })
+        } finally { db.close() }
+    }
+
+    @Test fun imageAndTextAttachmentsAreCompatibleAndKeptPrivate() = runBlocking {
+        val cid = id()
+        val original = java.io.File.createTempFile("image", ".png", app.cacheDir)
+        val picture = java.io.File(com.hermes.chat.data.model.Attachment.directory(app), newId())
+        val note = java.io.File(com.hermes.chat.data.model.Attachment.directory(app), newId())
+        try {
+            val bitmap = android.graphics.Bitmap.createBitmap(2500, 400, android.graphics.Bitmap.Config.ARGB_8888)
+            original.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            original.appendText("fixture-private-metadata")
+            bitmap.recycle()
+            com.hermes.chat.data.model.Attachment.picture(original, picture, 600000)
+            assertFalse(String(picture.readBytes()).contains("fixture-private-metadata"))
+            val decoded = android.graphics.BitmapFactory.decodeFile(picture.absolutePath)
+            assertEquals(2200, decoded.width)
+            decoded.recycle()
+            note.writeText("测试内容")
+            val text = com.hermes.chat.data.model.Attachment("note.txt", "text/plain", note.length(), note.absolutePath)
+            val img = com.hermes.chat.data.model.Attachment("photo.jpg", "image/jpeg", picture.length(), picture.absolutePath)
+            app.engine.send(cid, Draft("分析", listOf(text, img)))
+            done(cid)
+            assertEquals("普通流式对话成功。", messages(cid).last().content)
+            assertEquals(2, messages(cid).first().attachments().size)
+            assertEquals("分析", messages(cid).first().content)
+            send(cid, "context")
+            done(cid)
+            assertEquals("context-ok", messages(cid).last().content)
+            app.engine.delete(cid)
+            assertFalse(picture.exists())
+            assertFalse(note.exists())
+        } finally { original.delete(); note.delete(); picture.delete() }
+        Unit
+    }
+
+    @Test fun orderStaysCorrectAfterDeviceTimeChanges() = runBlocking {
+        val cid = id()
+        send(cid, "hello")
+        done(cid)
+        val rows = messages(cid)
+        val future = System.currentTimeMillis() + 999999
+        app.database.messageDao().update(rows.last().copy(createdAt = future))
+        send(cid, "context")
+        done(cid)
+        assertEquals("context-ok", messages(cid).last().content)
+        assertTrue(messages(cid).last().createdAt > future)
+    }
+
+    @Test fun composeSmokeAndSearch() {
+        ui.onNodeWithContentDescription("消息输入框").performTextInput("hello")
+        ui.onNodeWithContentDescription("发送").performClick()
+        ui.waitUntil(16000) { vm.id.isNotEmpty() && vm.id !in app.engine.live.value && !vm.sending }
+        val cid = vm.id
+        ids.add(cid)
+        assertEquals(2, runBlocking { messages(cid).size })
+        ui.onNodeWithContentDescription("历史对话").performClick()
+        ui.onNodeWithText("搜索标题和消息").assertIsDisplayed().performClick()
+        ui.onNode(hasSetTextAction() and isFocused()).performTextInput("hello")
+        ui.waitUntil(8000) { ui.onAllNodesWithText("消息").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("清空搜索").performClick()
+        ui.onNodeWithContentDescription("收起侧栏").performClick()
+        ui.onNodeWithContentDescription("新对话").performClick()
+        ui.waitUntil(5000) { vm.id.isEmpty() }
+    }
+}

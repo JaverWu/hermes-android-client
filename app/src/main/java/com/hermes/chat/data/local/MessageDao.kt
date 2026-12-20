@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MessageDao {
 
-    @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt ASC")
+    @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt ASC, rowid ASC")
     fun getByConversation(cid: String): Flow<List<MessageEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -28,12 +28,24 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): MessageEntity?
 
+    @Query("SELECT * FROM messages WHERE isStreaming = 1")
+    suspend fun pending(): List<MessageEntity>
+
+    @Query("SELECT COUNT(*) FROM messages")
+    suspend fun count(): Long
+
+    @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt ASC, rowid ASC")
+    suspend fun snapshot(cid: String): List<MessageEntity>
+
+    @Query("UPDATE messages SET isStreaming = 0, failure = :why, requestJson = '' WHERE id = :id AND isStreaming = 1")
+    suspend fun markFailed(id: String, why: String)
+
     /** 取某会话最后一条消息正文（用于会话列表预览，仅读取不改动结构）。 */
-    @Query("SELECT content FROM messages WHERE conversationId = :conversationId ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT content FROM messages WHERE conversationId = :conversationId ORDER BY createdAt DESC, rowid DESC LIMIT 1")
     suspend fun getLastContent(conversationId: String): String?
 
-    /** 取某会话最近 N 条消息（按 createdAt DESC，最新在前）。用于通知栏 MessagingStyle 构建。纯查询，不改变表结构。 */
-    @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt DESC LIMIT :limit")
+    /** 取某会话最近 N 条消息（按 createdAt DESC，最新在前）。用于构建对话上下文。 */
+    @Query("SELECT * FROM messages WHERE conversationId = :cid ORDER BY createdAt DESC, rowid DESC LIMIT :limit")
     suspend fun getLastNMessages(cid: String, limit: Int): List<MessageEntity>
 
     /**
@@ -46,9 +58,9 @@ interface MessageDao {
                m.content AS content, m.createdAt AS createdAt,
                COALESCE(c.title, '对话') AS conversationTitle
         FROM messages m
-        LEFT JOIN conversations c ON m.conversationId = c.id
+        INNER JOIN conversations c ON m.conversationId = c.id
         WHERE m.content LIKE :pattern ESCAPE '\'
-        ORDER BY m.createdAt DESC
+        ORDER BY m.createdAt DESC, m.rowid DESC LIMIT 150
     """)
     suspend fun search(pattern: String): List<MessageSearchRow>
 }
@@ -57,4 +69,3 @@ interface MessageDao {
 fun escapeLikePattern(query: String): String {
     return query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 }
-

@@ -1,75 +1,51 @@
-> 初衷：受够了那种不能打开即用的不顺畅感，所以自己开发了一个Hermes的对话客户端；用法：hermes里面的channel选项下面有一个Api server，填写好api key（自己随便设置）；然后填入这个安卓客户端就行了！仅在VIVO X100pro测试通过
+# Hermes for Android · 2.0.0
 
-# Hermes 对话（Android）
+一款连接个人 Hermes 小主机的原生 Android 客户端。Kotlin、Jetpack Compose、Material 3、Room 和 OkHttp。支持 Android 10 及以上。兼容目标是 [Hermes Agent API Server](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/api_server.py)。
 
-纯AI开发，结合Hermes的channel提供的api server开放接口，可以连接hermes，从而提供更流畅、更简单的对话体验
+## 安装和配置
 
-一个面向 **Android 10.0（API 29）及以上** 的客户端 App，用于和 Hermes 后端进行**流式对话**，
-并在 Hermes 给出操作选项（如 `/approve`、`/approve session`、`/deny`）时**一键点击确认**，
-同时用本地数据库**记录并恢复历史对话**。
+- 全新使用时安装正式 APK，打开「连接我的 Hermes」。已有可迁移的 1.x 调试安装时，先阅读 [同机迁移](tools/migration/README.md)。旧包 `com.hermes.chat` 和新包 `com.javerwu.hermes` 相互独立。调试构建另用 `.lab` 后缀。
+- 局域网填写小主机的 IP 和 API Server 端口，裸 IP 使用 8642。公网填写 Cloudflare Tunnel 映射到 **同一个 API Server** 的 HTTPS 地址，允许路径前缀。常用的 `/v1` 和接口后缀会规范化。填写 Hermes API 密钥，点击「测试连接」后保存。
+- 只有域名另设 Cloudflare Access 时才需要配 [Access 服务令牌](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)。Client ID 与 Secret 仅发往公网入口。此版本不做交互式网页登录。Tunnel Token 不能代替 API 密钥。
+- 自动模式先检查局域网，再尝试公网。点聊天页顶部可以固定线路或检查连接。当内网走 HTTP 时，密钥和消息经过网络明文传输。只在可信网络中用它，外出建议切到公网。内网健康检查只能避免误连普通设备，无法认证服务器身份。优先使用具有有效证书的 HTTPS。
 
-## 功能
+## 对话
 
-- 🔁 **流式对话**：基于 OpenAI 兼容的 `POST /v1/chat/completions` SSE 流式接口，逐字渲染回复。
-- ✅ **审批一键确认**：后端下发的「审批请求」会被解析成可点击按钮；点击后把对应指令（如 `/approve`）
-  当作一条用户消息回传给对话流，继续交互。
-- 💾 **对话记忆**：使用 Room 本地数据库持久化「会话列表 + 消息」，支持新建 / 切换 / 删除会话，
-  关闭 App 后再次打开可恢复历史。
-- ⚙️ **可配置连接**：API Base URL、API Key、模型名、系统提示词均在 App 内「设置」页填写。
+- 首次发送时建会话，文字、附件引用、工具进度和接收状态写入本机 Room 数据库。最近完整对话按轮次和字符预算发送给同一台小主机。旧附件原文件不会被自动重复上传。换主机时请选择「切换到其他主机」隔离旧会话。
+- 自动优先走 [Runs](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/api_server_runs.py)。保存 run_id 和事件序号，断流时读状态、从序号继续接收或等待最后结果。后台进程被回收后，下次启动可恢复仍在服务端保留的任务。客户端不自动重发创建请求。普通兼容流或拿到 run_id 前断线时保留已有文字并提示手动操作。
+- 兼容模式和图片消息走 `/v1/chat/completions`。图片重编码为最长边 2200 像素以内的静态 JPEG。单张原图最多 32 MB。文本附件按 UTF-8 读取，单个最多 6 万字符，正文和文本附件合计最多 64000 个字符。每次最多 6 个附件，处理后合计 6 MB。模型需支持图片。PDF 和 Office 文档请先转成图或文本。
+- 左上角打开历史，可搜索标题和正文，点命中消息定位。长按对话可置顶、改名、导出和删除。删除仅影响新版手机端。长回复上滑暂停跟随。消息下方支持复制、引用、编辑或确认重新生成。快捷指令只会填入输入框，是否支持由小主机决定。
+- 只有服务端的结构化确认事件能够显示审批按钮。旧版历史中的请求只读。不会从回复 Markdown 提取可执行命令。涉及重复执行的重发或授权需要主动确认。
 
-## 食用方法
-### 进入hermes webui界面的channels下的api srever： <img width="1105" height="594" alt="image" src="https://github.com/user-attachments/assets/b68d0cff-d622-4a4b-86bb-0d89b9abb26a" />
-### api server填写方法： <img width="502" height="681" alt="image" src="https://github.com/user-attachments/assets/6b17bd8e-db16-4a95-bf13-a5aa5eb06281" />
-### 手机客户端填写方法： <img width="311" height="467" alt="image" src="https://github.com/user-attachments/assets/5d95a57a-9828-4daf-b5d7-2be3bb6fa300" />
+## 数据和隐私
 
+本机连接配置通过 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 的 AES-GCM 密钥保护。应用不启用云备份，无第三方分析和崩溃上报。正式版默认限制截屏、录屏和最近任务预览，连接页始终启用保护。提醒默认关闭，任务进行时系统可能展示无正文的前台服务通知。历史、草稿和附件位于应用私有目录，数据库本身不是独立加密库。服务端及模型提供方有各自的数据策略。
 
-## 构建与运行
+单个对话可导出明文 Markdown。设置支持口令加密的对话正文备份和恢复。备份带标题、正文、时间、置顶状态及附件名，不含原附件、连接设置、草稿或可操作的审批，序列化数据上限 16 MB。同 ID 的已有对话会跳过。请保存密码，卸载或清数据前先备份。没有跨设备自动同步。
 
-> ⚠️ 本仓库在一台没有 Android SDK 的机器上生成，未做编译验证。请用 **Android Studio（Hedgehog / Iguana 及以上）** 打开并构建。
+## 构建
 
-1. 用 Android Studio 打开本目录（`File → Open`，选择 `安卓版的hermes`）。
-2. Android Studio 会自动根据 `gradle/wrapper` 下载 Gradle 8.9，并同步依赖（需联网）。
-3. 连接一台 Android 10+ 设备或启动模拟器（API 29+）。
-4. 点击 ▶ Run 安装运行。
-   - 若你更习惯命令行：`./gradlew assembleDebug`（macOS / Linux）或 `gradlew.bat assembleDebug`（Windows）。
+JDK 17、Android SDK 36、Build Tools 35.0.0、Gradle 8.11.1。通过 `ANDROID_HOME` 或本机 `local.properties` 指定 SDK。
 
-**环境要求**：Android SDK Platform 34、Build-Tools 34.x、JDK 17（Android Studio 自带）。
-
-## 配置后端
-
-首次进入后，打开右上角「设置」填写。设置页顶部提供**连接模式**选择，二选一：
-
-### 连接模式：使用Hermes内部的API Server
-
-向 Hermes 的 OpenAI 兼容 SSE 接口流式请求，回复直接渲染在 App 内，支持审批一键确认与历史恢复。需填写：
-
-| 字段 | 说明 | 示例 |
-| --- | --- | --- |
-| API 地址 | Hermes 的 OpenAI 兼容接口根地址 | `https://your-hermes-host/v1` |
-| API 密钥 | `Authorization: Bearer <key>` | `这里填入api key` |
-| 模型名称 | 请求体里的 `model` 字段 | `hermes-agent` |
-| 系统提示词 | 可选，作为 `system` 角色注入 | — |
-
-> 应用会向 `{BaseURL}/chat/completions` 发送请求。
-
-## 目录结构
-
-```
-app/src/main/java/com/hermes/chat/
-├── HermesApplication.kt            # Application，提供 Room 数据库
-├── data/
-│   ├── model/                     # ChatMessage / ApprovalRequest
-│   ├── local/                     # Room 实体、DAO、AppDatabase
-│   ├── preferences/               # SettingsRepository（连接配置）
-│   └── remote/                    # HermesApi（SSE 流式）、ApprovalDetector
-└── ui/
-    ├── chat/                      # ChatActivity + ChatViewModel + MessageAdapter
-    ├── conversations/             # 会话列表
-    └── settings/                  # 设置页
+```sh
+./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest lintDebug assembleRelease
 ```
 
-## 备注
+发布产物在 `app/build/outputs/apk/release/`。工程不带私钥。更新安装必须继续使用原签名。开发测试只应操作隔离的 `com.javerwu.hermes.lab`。打包脚本和迁移流程见 [说明](tools/migration/README.md)。
 
-- `android:usesCleartextTraffic="true"` 已开启，方便连接本地 HTTP 调试后端；正式发布前建议关闭或改用 HTTPS。
-- 流式读取不设读超时（`readTimeout=0`），以兼容长时间生成。
-- 审批卡片与系统提示不会进入发给后端的对话历史；回传的 `/approve` 等指令会以 `user` 角色进入历史。
+### 测试
+
+JVM 测试覆盖路径、明文范围、鉴权头、真实本机 TLS、隧道切换、重定向、HTTP 重试、SSE、审批、历史、代码块和 UTF-8 文本。设备测试使用自带的模拟小主机。请在专用模拟器上运行，勿将真实账号配置到测试包。
+
+```sh
+# 第一个终端
+python3 tools/lab.py
+# 第二个终端，替换为测试模拟器的编号
+export ANDROID_SERIAL=emulator-5554
+adb reverse tcp:18642 tcp:18642
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w com.javerwu.hermes.lab.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+测试服务只监听回环地址，使用虚构的测试令牌。普通测试消息可用 `hello`、`code`、`big`、`slow`、`drop`、`approve`、`tool`、`failure`、`context`。不要向它输入个人内容。
