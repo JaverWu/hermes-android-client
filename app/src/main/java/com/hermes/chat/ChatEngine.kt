@@ -1,5 +1,6 @@
 package com.hermes.chat
 
+import android.os.SystemClock
 import androidx.room.withTransaction
 import com.hermes.chat.data.local.*
 import com.hermes.chat.data.model.*
@@ -8,6 +9,8 @@ import com.hermes.chat.data.remote.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,7 +18,8 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-data class Live(val id: String, val label: String, val route: Route? = null, val stopping: Boolean = false)
+data class Live(val id: String, val label: String, val route: Route? = null, val stopping: Boolean = false,
+                val keepCpu: Boolean = true)
 
 internal fun newId(): String = UUID.randomUUID().toString()
 
@@ -31,6 +35,49 @@ class ChatEngine(private val app: HermesApplication) {
     private val _live = MutableStateFlow<Map<String, Live>>(emptyMap())
     val live = _live.asStateFlow()
     val connected = MutableStateFlow<Ready?>(null)
+    internal val preparing = MutableStateFlow(0)
+    private val recovery = Mutex()
+
+    // Request the service while still handling the user's action, before attachment IO,
+    // Keystore or a Room transaction can push the start past the screen-lock transition.
+    private suspend fun <T> preparingReply(block: suspend () -> T): T {
+        preparing.update { it + 1 }
+        try {
+            ReplyService.begin(app)
+            return lock.withLock { block() }
+        } finally {
+            preparing.update { it - 1 }
+        }
+    }
+
+    internal fun networkChanged(replaced: Boolean) {
+        jobs.values.forEach { it.wake(replaced) }
+    }
+
+    internal suspend fun foreground() {
+        if (jobs.isNotEmpty() || preparing.value > 0) ReplyService.begin(app)
+        networkChanged(false)
+        resumeParked()
+    }
+
+    /** A paused read can be resumed, but never an old stop, approval, or a new POST. */
+    internal suspend fun resumeParked() {
+        if (!recovery.tryLock()) return
+        try {
+            val since = System.currentTimeMillis() - 24 * 60 * 60_000L
+            for (mid in messages.parkedIds(MessageEntity.TYPE_PAUSED_RUN, since)) {
+                lock.withLock {
+                    val m = messages.getById(mid) ?: return@withLock
+                    if (m.type != MessageEntity.TYPE_PAUSED_RUN || m.isStreaming ||
+                        !m.resumable || m.runId.isBlank() || jobs.containsKey(m.conversationId)) return@withLock
+                    if (messages.getLastNMessages(m.conversationId, 1).firstOrNull()?.id != mid) return@withLock
+                    if (chats.getById(m.conversationId)?.server != settings.server) return@withLock
+                    val cfg = runCatching { settings.connection().validated() }.getOrNull() ?: return@withLock
+                    resumeLocked(m, cfg)
+                }
+            }
+        } finally { recovery.unlock() }
+    }
 
     suspend fun recover() {
         for (m in messages.pending()) {
@@ -43,7 +90,7 @@ class ChatEngine(private val app: HermesApplication) {
     }
 
     suspend fun send(cid: String, draft: Draft, legacy: MessageEntity? = null,
-                     expectedLast: String? = null, generation: String? = null) = lock.withLock {
+                     expectedLast: String? = null, generation: String? = null) = preparingReply {
         if (draft.empty) throw Problem("请输入消息")
         if (jobs.containsKey(cid)) throw Problem("当前对话仍在回复中")
         val cfg = settings.connection().validated()
@@ -81,7 +128,7 @@ class ChatEngine(private val app: HermesApplication) {
             messages.insert(user)
             messages.insert(bot)
         }
-        start(Turn(bot, cfg))
+        start(Turn(bot, cfg), prepared = true)
     }
 
     suspend fun resume(item: MessageEntity) = lock.withLock {
@@ -89,8 +136,11 @@ class ChatEngine(private val app: HermesApplication) {
         val c = chats.getById(m.conversationId) ?: throw Problem("找不到原对话")
         if (jobs.containsKey(c.id) || m.runId.isBlank() || (!m.isStreaming && !m.resumable)) throw Problem("当前任务无法恢复")
         if (c.server.isNotEmpty() && c.server != settings.server) throw Problem("请使用原小主机")
-        val cfg = settings.connection().validated()
-        val pending = m.copy(isStreaming = true, failure = "", requestJson = "")
+        resumeLocked(m, settings.connection().validated())
+    }
+
+    private suspend fun resumeLocked(m: MessageEntity, cfg: Connection) {
+        val pending = m.copy(isStreaming = true, failure = "", requestJson = "", type = MessageEntity.TYPE_NORMAL)
         messages.update(pending)
         start(Turn(pending, cfg))
     }
@@ -108,12 +158,13 @@ class ChatEngine(private val app: HermesApplication) {
         files.forEach { runCatching { it.discard(app) } }
     }
 
-    private fun start(turn: Turn) {
+    private fun start(turn: Turn, prepared: Boolean = false) {
         val cid = turn.cid
-        jobs[cid] = turn
-        turn.status("正在连接")
-        ReplyService.begin(app)
-        turn.job = app.workers.launch(start = CoroutineStart.UNDISPATCHED) {
+        app.workers.launch(start = CoroutineStart.UNDISPATCHED) {
+            turn.job = coroutineContext.job
+            jobs[cid] = turn
+            turn.status("正在连接")
+            if (!prepared) ReplyService.begin(app)
             try {
                 turn.work()
             } finally {
@@ -160,25 +211,64 @@ class ChatEngine(private val app: HermesApplication) {
         private var lastWrite = 0L
         private var ended = false
         private var pending: ApprovalRequest? = null
+        private val wakeups = MutableStateFlow(0L)
+        @Volatile private var lastSignal = SystemClock.elapsedRealtime()
+        @Volatile private var reconnecting = false
 
-        fun status(label: String) {
-            _live.update { it + (cid to Live(id, label, selected?.endpoint?.route, stopping)) }
+        fun wake(networkReplaced: Boolean) {
+            if (!stopping && (networkReplaced || reconnecting ||
+                    SystemClock.elapsedRealtime() - lastSignal >= 4_000)) {
+                wakeups.update { it + 1 }
+            }
         }
 
-        private suspend fun route(fast: Boolean = true): Ready {
-            val ready = api.choose(cfg, fast)
+        private suspend fun waitOrWake(ms: Long, before: Long) {
+            withTimeoutOrNull(ms) { wakeups.first { it != before } }
+        }
+
+        fun status(label: String, keepCpu: Boolean = true) {
+            _live.update { it + (cid to Live(id, label, selected?.endpoint?.route, stopping, keepCpu)) }
+        }
+
+        private suspend fun route(): Ready {
+            val ready = api.choose(cfg)
             selected = ready
             if (settings.server == chats.getById(cid)?.server) connected.value = ready
             row = row.copy(route = ready.endpoint.route.name)
             return ready
         }
 
+        /** A network handoff just after tapping Send can interrupt the probe, too.
+         * Only probe GETs are retried here. Leave immediately once a route is ready. */
+        private suspend fun firstRoute(): Ready {
+            val start = SystemClock.elapsedRealtime()
+            var attempts = 0
+            while (true) {
+                val revision = wakeups.value
+                try {
+                    return route()
+                } catch (e: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    if (!e.temporaryForRead() || (e is Status && e.code == 429) ||
+                        attempts >= 2 || SystemClock.elapsedRealtime() - start >= 8_000L) throw e
+                    reconnecting = true
+                    status("等待网络恢复")
+                    waitOrWake(700L shl attempts, revision)
+                    attempts++
+                } finally { reconnecting = false }
+            }
+        }
+
         suspend fun work() {
             try {
-                val ready = route()
+                // Return control to the sender before the first blocking call. In particular,
+                // a service restart must finish boot even if the network is still asleep.
+                yield()
                 if (row.runId.isNotBlank()) {
-                    reattach(ready)
+                    // The first probe after a process restart is just as fallible as a later one.
+                    readRun(null)
                 } else {
+                    val ready = firstRoute()
                     val history = makeHistory(messages.getLastNMessages(cid, 100).asReversed(), id)
                     val session = chats.getById(cid)?.session.orEmpty().ifEmpty { "android-$cid" }
                     status("等待 Hermes 回复")
@@ -186,23 +276,35 @@ class ChatEngine(private val app: HermesApplication) {
                         (cfg.protocol == Protocol.RUNS || (cfg.protocol == Protocol.AUTO && ready.runs))
                     if (runs) {
                         val run = api.create(cfg, ready, history, session, id)
-                        row = row.copy(runId = run, resumable = true)
-                        writes.withLock { persist() }
-                        try {
-                            api.watch(cfg, ready.endpoint, run, -1, ::receive)
-                        } catch (e: IOException) {
-                            currentCoroutineContext().ensureActive()
-                            if (e is Status && e.code in setOf(401, 403)) throw e
-                            reattach(ready)
+                        withContext(NonCancellable) {
+                            row = row.copy(runId = run, resumable = true)
+                            writes.withLock { persist() }
                         }
-                    } else api.chat(cfg, ready, history, ::receive)
+                        readRun(ready)
+                    } else {
+                        try { api.chat(cfg, ready, history, ::receive) }
+                        catch (e: IOException) {
+                            currentCoroutineContext().ensureActive()
+                            if (!e.temporaryForRead()) throw e
+                            throw Problem(if (content.isNotEmpty()) "连接中断，已保留部分回复。此模式无法续传，未自动重发"
+                                else "连接中断，无法确认小主机是否已收到。未自动重发")
+                        }
+                    }
                 }
                 if (!ended) throw Problem("未收到完成信号")
             } catch (_: CancellationException) {
                 withContext(NonCancellable) {
                     val run = row.runId
                     var why = if (stopping) "已停止接收" else "后台连接已中断"
+                    if (!stopping && run.isNotBlank()) {
+                        park()
+                        return@withContext
+                    }
                     if (stopping && run.isNotBlank()) {
+                        // Record stop intent first. A process death during /stop must not
+                        // turn a manual stop into a background recovery on next launch.
+                        fail("已停止接收，未确认服务端是否停止")
+                        runCatching { writes.withLock { persist() } }
                         val ok = runCatching { api.stop(cfg, checkNotNull(selected).endpoint, run) }.isSuccess
                         why = if (ok) "任务已停止" else "已停止接收，未确认服务端是否停止"
                         if (ok) row = row.copy(resumable = false)
@@ -222,60 +324,117 @@ class ChatEngine(private val app: HermesApplication) {
                             persist()
                         }
                         chats.touch(cid, maxOf(row.createdAt, System.currentTimeMillis()))
-                        if (!stopping) app.quick.background(cid, if (row.failure.isBlank()) "有一条新回复" else "有一条回复需要检查")
+                        if (!stopping && row.type != MessageEntity.TYPE_PAUSED_RUN)
+                            app.quick.background(cid, if (row.failure.isBlank()) "有一条新回复" else "有一条回复需要检查")
                     }.onFailure { runCatching { messages.markFailed(id, "未能保存完整回复") } }
                 }
             }
         }
 
-        /** Once accepted, only read status or resume SSE. Never re-create a lost task. */
-        private suspend fun reattach(initial: Ready) {
-            var ready = initial
-            var attempts = 0
-            var poll = false
+        /**
+         * Once accepted, every recovery operation is a GET. A lost socket is not evidence
+         * that the server stopped its run. The terminal snapshot replaces partial text.
+         */
+        private suspend fun readRun(initial: Ready?) {
             val run = row.runId
+            var ready = initial
+            var fresh = initial != null
+            var pollOnly = false
+            var shortStreams = 0
+            var offlineSince = -1L
+            var failures = 0
             while (!ended) {
                 currentCoroutineContext().ensureActive()
+                val revision = wakeups.value
+                var inStream = false
+                val previousSeq = row.wireSeq
                 try {
-                    status(if (poll) "等待任务完成" else "正在恢复回复")
-                    if (attempts > 0) {
-                        delay(650L shl (attempts - 1).coerceIn(0, 3))
-                        ready = route()
-                    }
-                    val state = api.state(cfg, ready.endpoint, run)
-                    when (state.str("status")) {
-                        "failed", "cancelled", "canceled", "completed", "interrupted" -> {
-                            state.put("event", "run." + state.str("status"))
-                            for (signal in Wire.parse(Frame("", state.toString(), null), run)) receive(signal, null)
-                            return
-                        }
-                        "waiting_for_approval" -> {
-                            state.optJSONObject("approval")?.let {
-                                it.put("event", "approval.request").put("run_id", run)
-                                Wire.parse(Frame("", it.toString(), null), run).forEach { s -> receive(s, null) }
-                            }
-                        }
-                        "running", "queued", "starting", "stopping" -> Unit
-                        else -> throw Problem("服务端任务状态未知")
-                    }
-                    if (poll || (row.wireSeq < 0 && content.isNotEmpty())) {
-                        poll = true
-                        attempts = 0
-                        delay(2200)
-                    } else {
-                        try {
-                            api.watch(cfg, ready.endpoint, run, row.wireSeq, ::receive)
+                    val target = ready ?: route().also { ready = it }
+                    if (!fresh) {
+                        if (!reconnecting && pending == null && !pollOnly) status("正在恢复回复")
+                        val state = try {
+                            api.state(cfg, target.endpoint, run)
                         } catch (e: Status) {
-                            if (e.code !in setOf(404, 405, 410)) throw e
-                            poll = true
+                            if (e.code == 404 || e.code == 410)
+                                throw Problem("原任务已过期或当前线路找不到它，已保留收到的内容")
+                            throw e
+                        }
+                        if (state.str("run_id").ifBlank { run } != run) throw Problem("任务标识不匹配")
+                        reconnecting = false
+                        offlineSince = -1L
+                        failures = 0
+                        when (val phase = state.str("status")) {
+                            "failed", "cancelled", "canceled", "completed", "interrupted" -> {
+                                state.put("event", "run." + phase)
+                                Wire.parse(Frame("", state.toString(), null), run).forEach { receive(it, null) }
+                                return
+                            }
+                            "waiting_for_approval" -> {
+                                state.optJSONObject("approval")?.let {
+                                    it.put("event", "approval.request")
+                                    Wire.parse(Frame("", it.toString(), null), run).forEach { s -> receive(s, null) }
+                                }
+                            }
+                            "running", "queued", "starting", "stopping" -> Unit
+                            else -> throw Problem("服务端任务状态未知")
+                        }
+                        // No cursor means replay could duplicate the already displayed prefix.
+                        if (pollOnly || (row.wireSeq < 0 && content.isNotEmpty())) {
+                            pollOnly = true
+                            if (pending == null) status("等待任务完成", keepCpu = false)
+                            waitOrWake(3_000, revision)
+                            continue
                         }
                     }
+                    fresh = false
+                    if (pending == null) status("等待 Hermes 回复")
+                    inStream = true
+                    api.watch(cfg, target.endpoint, run, row.wireSeq,
+                        wakeups.filter { it != revision }, ::receive)
                 } catch (e: IOException) {
                     currentCoroutineContext().ensureActive()
-                    if (e is Status && e.code in setOf(401, 403, 404, 410)) throw e
-                    if (++attempts > 4) throw e
-                    if (attempts > 2) poll = true
+                    if (ended) return
+                    if (inStream) {
+                        // Some servers expire the replay buffer before they expire the run.
+                        // Missing events can still have a valid status and a final output.
+                        when {
+                            e is Status && e.code in setOf(404, 405, 410) -> pollOnly = true
+                            e is ReplayGap -> pollOnly = true
+                            !e.temporaryForRead() -> throw e
+                            revision == wakeups.value -> {
+                                shortStreams = if (previousSeq == row.wireSeq) shortStreams + 1 else 0
+                                if (shortStreams >= 2) pollOnly = true
+                            }
+                        }
+                        status("正在恢复回复", keepCpu = pending == null)
+                        if (revision != wakeups.value) ready = null
+                        continue
+                    }
+                    if (!e.temporaryForRead()) throw e
+                    ready = null
+                    reconnecting = true
+                    val now = SystemClock.elapsedRealtime()
+                    if (offlineSince < 0) offlineSince = now
+                    if (now - offlineSince >= 5 * 60_000L && revision == wakeups.value) {
+                        park()
+                        return
+                    }
+                    // Initially keep the CPU available to ride through a Wi-Fi handoff.
+                    // After a short grace period rely on network/unlock signals or a timed retry.
+                    status("等待网络恢复", keepCpu = now - offlineSince < 10_000 && pending == null)
+                    val delayMs = (750L shl failures.coerceAtMost(6)).coerceAtMost(30_000L)
+                    failures++
+                    waitOrWake(if (e is Status && e.code == 429) maxOf(delayMs, 15_000L) else delayMs, revision)
                 }
+            }
+        }
+
+        private suspend fun park() = writes.withLock {
+            if (!ended) {
+                pending = null
+                row = row.copy(isStreaming = false, type = MessageEntity.TYPE_PAUSED_RUN,
+                    resumable = true, failure = "接收已暂停，已保存原任务，可继续获取结果")
+                ended = true
             }
         }
 
@@ -300,6 +459,7 @@ class ChatEngine(private val app: HermesApplication) {
 
         private suspend fun receive(signal: Signal, seq: Long?) = writes.withLock {
             if (ended) return@withLock
+            lastSignal = SystemClock.elapsedRealtime()
             if (seq != null) row = row.copy(wireSeq = seq)
             when (signal) {
                 is Signal.Text -> {
@@ -321,9 +481,10 @@ class ChatEngine(private val app: HermesApplication) {
                     status(if (t.status == "started") "正在使用 ${t.title}" else "正在处理")
                 }
                 is Signal.Ask -> {
+                    val changed = pending != signal.request
                     pending = signal.request
-                    status("等待你的确认")
-                    app.quick.background(cid, "有一项请求需要确认")
+                    status("等待你的确认", keepCpu = false)
+                    if (changed) app.quick.background(cid, "有一项请求需要确认")
                 }
                 Signal.Answered -> {
                     pending = null

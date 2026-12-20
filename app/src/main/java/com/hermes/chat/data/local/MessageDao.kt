@@ -34,6 +34,16 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE isStreaming = 1")
     suspend fun pending(): List<MessageEntity>
 
+    /** Only resume the latest unanswered turn. A newer message retires the automatic lookup. */
+    @Query("""
+        SELECT m.id FROM messages m
+        WHERE m.type = :kind AND m.role = 'assistant' AND m.resumable = 1
+          AND m.runId <> '' AND m.isStreaming = 0 AND m.createdAt >= :since
+          AND m.id = (SELECT id FROM messages WHERE conversationId = m.conversationId
+                      ORDER BY createdAt DESC, rowid DESC LIMIT 1)
+    """)
+    suspend fun parkedIds(kind: String, since: Long): List<String>
+
     @Query("SELECT COUNT(*) FROM messages")
     suspend fun count(): Long
 

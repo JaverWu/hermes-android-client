@@ -61,6 +61,8 @@ suspend fun frames(source: BufferedSource, emit: suspend (Frame) -> Boolean) {
     }
 }
 
+internal class ReplayGap : Problem("流式记录已过期，正在获取完整结果")
+
 object Wire {
     fun parse(frame: Frame, run: String = ""): List<Signal> {
         val data = frame.data
@@ -75,6 +77,7 @@ object Wire {
         if (run.isNotBlank() && o.str("run_id").ifBlank { run } != run) throw Problem("任务标识不匹配")
         return buildList {
             when (name) {
+                "replay.truncated" -> if (run.isNotBlank()) throw ReplayGap()
                 "error", "run.failed", "run.cancelled", "run.canceled", "run.interrupted" -> {
                     val reason = when {
                         name.startsWith("run.cancel") -> "任务已停止"

@@ -1,6 +1,14 @@
-# Hermes for Android · 2.2.1
+# Hermes for Android · 2.2.2
 
 一款连接个人 Hermes 小主机的原生 Android 客户端。Kotlin、Jetpack Compose、Material 3、Room 和 OkHttp。支持 Android 10 及以上。兼容目标是 [Hermes Agent API Server](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/api_server.py)。
+
+## 2.2.2 锁屏接收
+
+- 点击发送时就请求后台接收服务。只在实际工作时临时保持处理器运行，每段最长 10 分钟。接收结束、等待授权或持续断网会释放。未申请常驻、自启动白名单或系统省电豁免。
+- 已取得任务编号的回复，锁屏期间若连接断开，会根据原编号读取进度并续接。解锁、重新打开界面或网络变化会唤醒读取。服务被系统重建时也从本机记录接续。不会重新提交提示词或代替用户批准操作。
+- 若小主机持续不可达约 5 分钟，先保留进度，退出持续重试。回到应用或小窗时，尝试恢复同一主机、最近 24 小时内各对话末尾仍在等待的任务。也可以点「获取结果」。主动停止的任务不自动恢复。
+- 连接设置建议保留自动模式。普通兼容流、图片消息和尚未拿到任务编号的请求遇到断线时无法可靠续传，已有文字仍会保存。是否还能获取结果取决于小主机对任务的保留情况。
+- 「设置 → 锁屏接收」说明 Android 后台限制与 vivo 耗电管理。2.2.1 可直接升级。保留现有 Room 版本和本机数据。
 
 ## 2.2.1 更新
 
@@ -60,4 +68,4 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.javerwu.hermes.lab.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-测试服务只监听回环地址，使用虚构的测试令牌。普通测试消息可用 `hello`、`code`、`big`、`slow`、`drop`、`approve`、`tool`、`failure`、`context`。不要向它输入个人内容。
+测试服务只监听回环地址，使用虚构的测试令牌。普通测试消息可用 `hello`、`code`、`big`、`slow`、`drop`、`sleep-gap`、`approve`、`tool`、`failure`、`context`。不要向它输入个人内容。

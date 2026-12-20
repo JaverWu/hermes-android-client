@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hermes.chat.Live
+import com.hermes.chat.ReplyServiceState
 import com.hermes.chat.data.local.*
 import com.hermes.chat.data.remote.*
 import kotlinx.coroutines.*
@@ -31,6 +32,9 @@ import kotlinx.coroutines.*
 @Composable
 fun Chat(vm: HomeModel, conversation: ConversationEntity?, live: Live?, drawerOpen: () -> Unit, menu: (ConversationEntity) -> Unit) {
     val ready by vm.engine.connected.collectAsStateWithLifecycle()
+    val service by vm.app.replyService.collectAsStateWithLifecycle()
+    var screenOff by remember { mutableStateOf(false) }
+    if (screenOff) ScreenOffSettings(vm) { screenOff = false }
     val cid = vm.id
     val quick by vm.app.quick.state.collectAsStateWithLifecycle()
     val pinned = quick.enabled && quick.cid == cid
@@ -73,7 +77,12 @@ fun Chat(vm: HomeModel, conversation: ConversationEntity?, live: Live?, drawerOp
                     }
                 }
             }
-            if (cfg.configured && ready == null && !vm.connection.checking && vm.connection.error.isNotBlank()) {
+            if (live != null && service == ReplyServiceState.RESTRICTED) {
+                TextButton({ hide(); screenOff = true }) {
+                    Icon(Icons.Rounded.BatterySaver, null, Modifier.size(17.dp))
+                    Text("后台接收受限，点此查看锁屏设置", Modifier.padding(start = 8.dp), fontSize = 13.sp)
+                }
+            } else if (cfg.configured && ready == null && !vm.connection.checking && vm.connection.error.isNotBlank()) {
                 Row(Modifier.widthIn(max = MaxWidth).padding(horizontal = 16.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(15.dp)).background(P.tint)
                     .clickable { settings() }.padding(start = 14.dp, end = 2.dp),

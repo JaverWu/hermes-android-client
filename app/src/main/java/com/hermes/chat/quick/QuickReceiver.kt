@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.hermes.chat.HermesApplication
+import com.hermes.chat.ReplyService
 import com.hermes.chat.data.preferences.Draft
 import com.hermes.chat.data.remote.Problem
 import kotlinx.coroutines.launch
@@ -14,6 +15,12 @@ import kotlinx.coroutines.launch
 class QuickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as HermesApplication
+        // A reply received while unlocked is already a user action. Boot and disk IO
+        // may take long enough for the user to have pressed the power button by then.
+        val lock = app.getSystemService(KeyguardManager::class.java)
+        val receivedLocked = lock.isDeviceLocked || lock.isKeyguardLocked
+        if (!receivedLocked && intent.action == QuickCenter.REPLY &&
+            app.quick.valid(intent) && app.quick.granted) ReplyService.begin(app)
         val pending = goAsync()
         app.workers.launch {
             try {
@@ -21,8 +28,7 @@ class QuickReceiver : BroadcastReceiver() {
                 val center = app.quick
                 val p = center.selected
                 if (!center.valid(intent, p) || !center.granted) return@launch
-                val lock = app.getSystemService(KeyguardManager::class.java)
-                if (lock.isDeviceLocked || lock.isKeyguardLocked) {
+                if (receivedLocked) {
                     center.update("请先解锁再发送，本次没有发出")
                     return@launch
                 }

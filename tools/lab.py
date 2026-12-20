@@ -52,13 +52,16 @@ class H(BaseHTTPRequestHandler):
    r=runs.get(rid)
    if not r: return self.write_json(404,{})
    if not self.p.endswith('events'):
+    if r['q']=='sleep-gap':
+     r['checks']=r.get('checks',0)+1
+     if r['checks']<=5: return self.write_json(503,{})
     o={"run_id":rid,"status":r['status']}
     if o['status']=='completed':o["output"]=r['response']
     if o['status']=='waiting_for_approval':o["approval"]=r['events'][-1]
     return self.write_json(200,o)
    i=int(self.headers.get("Last-Event-ID","-1"))+1
    self.stream()
-   if r['q']=='drop' and i==0:
+   if r['q'] in ('drop','sleep-gap') and i==0:
     self.send_sse({'event':'message.delta','delta':'先收到一段'},0)
     return
    for _ in range(3000):
@@ -82,7 +85,7 @@ class H(BaseHTTPRequestHandler):
    response=text
    if q in ("hello","hi","Hello"):response="你好！我是 **Hermes**。想一起做点什么？"
    if q=="context":response='context-ok' if len(o.get('conversation_history',[]))>=2 else 'no-history'
-   if q=="drop":response="中断后完整取回，没有二次发送。"
+   if q in ('drop','sleep-gap'):response="中断后完整取回，没有二次发送。"
    if q=="big":response="## 一份长清单\n\n"+"\n\n".join(str(i)+". "+text for i in range(28))
    if q=="approve":response="测试操作已确认。"
    if q=="slow":response="任务已完整完成。"
@@ -103,7 +106,7 @@ class H(BaseHTTPRequestHandler):
      time.sleep(.55)
      send('tool.completed',tool='calculator',preview='2 + 2 = 4')
     if q=='slow':time.sleep(25)
-    if q=='drop':time.sleep(1)
+    if q in ('drop','sleep-gap'):time.sleep(1)
     if q=='failure':
      send("run.failed",output="已收到部分结果",partial=True)
      r['status']='failed';return

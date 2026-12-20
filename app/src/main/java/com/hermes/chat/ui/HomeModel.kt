@@ -119,6 +119,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
                 ensureActive()
                 engine.connected.value = ready
                 connection = ConnectionState()
+                if (app.visible) app.workers.launch { engine.resumeParked() }
             } catch (e: Exception) {
                 ensureActive()
                 engine.connected.value = null
@@ -203,6 +204,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
         val next = id.ifEmpty { newId() }
         val request = draft
         sending = true
+        ReplyService.begin(app)
         safe {
             try {
                 withContext(Dispatchers.IO + NonCancellable) {

@@ -3,6 +3,8 @@ package com.hermes.chat.data.remote
 import com.hermes.chat.data.model.ApprovalRequest
 import com.hermes.chat.data.model.ChatMessage
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -40,12 +42,18 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
 
     // Cancel the socket immediately, including while a blocking stream read is waiting for data.
     private suspend fun <T> execute(
-        ep: Endpoint, req: Request, timeoutMs: Long = 0, use: suspend (Response) -> T
+        ep: Endpoint, req: Request, timeoutMs: Long = 0, reconnect: Flow<Long>? = null,
+        use: suspend (Response) -> T
     ): T = withContext(Dispatchers.IO) {
         val call = http(ep).newCall(req)
         if (timeoutMs > 0) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+        check(reconnect == null || req.method == "GET")
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally { call.cancel() }
+            try {
+                // Only a read-only run event stream receives this signal. Interrupting its
+                // socket leaves the owner coroutine and any in-progress Room write intact.
+                if (reconnect == null) awaitCancellation() else reconnect.first()
+            } finally { call.cancel() }
         }
         try {
             call.execute().use { response ->
@@ -175,12 +183,13 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
     }
 
     suspend fun watch(
-        cfg: Connection, ep: Endpoint, run: String, seq: Long, emit: suspend (Signal, Long?) -> Unit
+        cfg: Connection, ep: Endpoint, run: String, seq: Long, reconnect: Flow<Long>? = null,
+        emit: suspend (Signal, Long?) -> Unit
     ) {
         val req = request(cfg, ep, "runs", run.checkedId(), "events").apply {
             if (seq >= 0) header("Last-Event-ID", seq.toString())
         }.header("Accept", "text/event-stream").build()
-        stream(ep, req, run, seq, emit)
+        stream(ep, req, run, seq, emit, reconnect)
     }
 
     suspend fun chat(
@@ -193,9 +202,10 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
     }
 
     private suspend fun stream(
-        ep: Endpoint, req: Request, run: String, from: Long, emit: suspend (Signal, Long?) -> Unit
+        ep: Endpoint, req: Request, run: String, from: Long, emit: suspend (Signal, Long?) -> Unit,
+        reconnect: Flow<Long>? = null
     ) {
-        execute(ep, req) { response ->
+        execute(ep, req, reconnect = reconnect) { response ->
             var terminal = false
             var seq = from
             suspend fun record(frame: Frame): Boolean {
@@ -226,7 +236,7 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
                 val body = response.body ?: throw Problem("服务未返回消息")
                 frames(body.source(), ::record)
             }
-            if (!terminal) throw Problem("回复中途断开")
+            if (!terminal) throw StreamClosed()
         }
     }
 }

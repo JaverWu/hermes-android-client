@@ -46,6 +46,7 @@ import kotlinx.coroutines.*
 class QuickChatActivity : ComponentActivity() {
     private val app get() = application as HermesApplication
     private var ticket by mutableStateOf<Intent?>(null)
+    private var previouslyUnlocked = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -73,7 +74,13 @@ class QuickChatActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
-        if (getSystemService(KeyguardManager::class.java).isDeviceLocked) finish()
+        if (getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            // Reject a new locked launch, but keep an existing private window behind keyguard.
+            if (!previouslyUnlocked) finish()
+            return
+        }
+        previouslyUnlocked = true
+        app.onChatVisible()
     }
 }
 
@@ -131,6 +138,7 @@ private fun QuickWindow(app: HermesApplication, p: QuickPrefs, entry: Intent?, c
         keyboard?.hide()
         val prompt = text
         val anchor = last?.id.orEmpty()
+        ReplyService.begin(app)
         scope.launch {
             try {
                 withContext(NonCancellable + Dispatchers.IO) {
@@ -207,8 +215,12 @@ private fun QuickWindow(app: HermesApplication, p: QuickPrefs, entry: Intent?, c
                                                 Dots()
                                             }
                                         }
-                                        if (m.failure.isNotBlank()) Text(m.failure, Modifier.padding(top = 6.dp),
-                                            color = P.red, fontSize = 13.sp)
+                                        if (m.failure.isNotBlank()) {
+                                            Text(m.failure, Modifier.padding(top = 6.dp), color = P.red, fontSize = 13.sp)
+                                            if (m.id == last?.id && m.resumable && m.runId.isNotBlank() && live == null) {
+                                                TextButton(onClick = full) { Text("打开完整对话获取结果") }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -94,6 +94,25 @@ class DeviceTest {
         assertFalse(failed.isStreaming)
     }
 
+    // A server keeps working while the phone cannot read status for five attempts.
+    @Test fun sleepGapContinuesTheSameTurnWithoutResending() = runBlocking {
+        val cid = id()
+        send(cid, "sleep-gap")
+        waitFor { messages(cid).last().content == "先收到一段" }
+        val original = messages(cid).last()
+        assertTrue(original.runId.isNotBlank())
+        withTimeout(65_000) {
+            while (cid in app.engine.live.value) delay(100)
+        }
+        val restored = messages(cid)
+        assertEquals(2, restored.size)
+        assertEquals(original.id, restored.last().id)
+        assertEquals(original.runId, restored.last().runId)
+        assertEquals("中断后完整取回，没有二次发送。", restored.last().content)
+        assertTrue(restored.last().failure.isBlank())
+        assertFalse(restored.last().isStreaming)
+    }
+
     @Test fun compatibleChatKeepsPartialAndCanSendAgain() = runBlocking {
         val cid = id()
         withContext(Dispatchers.Main) { vm.save(config.copy(protocol = Protocol.CHAT)) }

@@ -30,7 +30,7 @@ internal fun Live.safeLabel(): String = when {
     stopping -> "正在停止"
     label.startsWith("正在使用") -> "正在使用工具"
     label in setOf("正在连接", "等待 Hermes 回复", "等待任务完成", "正在恢复回复", "正在回复",
-        "正在思考", "等待你的确认") -> label
+        "正在思考", "等待你的确认", "等待网络恢复") -> label
     else -> "正在处理"
 }
 
@@ -146,11 +146,13 @@ class QuickCenter(private val app: HermesApplication) {
     private fun card(p: QuickPrefs, last: MessageEntity?, live: Live?, hint: String?): Notification {
         val waiting = !last?.requestJson.isNullOrBlank() || live?.label == "等待你的确认"
         val orphan = live == null && last?.isStreaming == true
+        val parked = live == null && last?.type == MessageEntity.TYPE_PAUSED_RUN
         val running = live != null || orphan
         val reply = last?.takeIf { it.role == "assistant" }
         val empty = last == null
         val failed = !reply?.failure.isNullOrEmpty()
         val label = when {
+            parked -> "回复待恢复"
             orphan -> "回复曾被中断"
             waiting -> "需要你的确认"
             running -> live?.safeLabel() ?: "正在接收回复"
@@ -160,9 +162,11 @@ class QuickCenter(private val app: HermesApplication) {
             else -> "Hermes 已回复"
         }
         val body = when {
+            parked -> "点开 Hermes 获取原任务结果"
             orphan -> "点开 Hermes 恢复任务"
             hint != null -> hint
             waiting -> "打开 Hermes 查看请求详情并决定是否允许"
+            live?.label == "等待网络恢复" -> "网络恢复后会自动继续"
             running -> "可以离开应用，回复会保存到这段对话"
             failed -> "已保留记录，点开查看或重试"
             empty -> "点一下打开小窗，直接输入"
@@ -173,13 +177,14 @@ class QuickCenter(private val app: HermesApplication) {
                 live?.route?.let { add(it.label) }
                 if (!reply?.content.isNullOrEmpty()) add("已收 ${reply!!.content.length} 字")
             } else add(when {
+                parked -> "等待恢复"
                 waiting -> "需要确认"
                 failed -> "回复未完成"
                 empty -> "快捷对话"
                 else -> "已回复"
             })
         }.joinToString(" · ")
-        val writable = !running && !waiting && hint == null
+        val writable = !running && !waiting && !parked && hint == null
         val open = if (writable) fixedIntent(miniIntent(p, writing = true)) else fixedIntent(mainIntent(p))
         return common(CHANNEL, open).apply {
             setOngoing(true)
@@ -206,7 +211,7 @@ class QuickCenter(private val app: HermesApplication) {
                 setStyle(Notification.BigTextStyle().bigText(body))
             }
             val anchor = last?.id.orEmpty()
-            if (!running && !waiting) addAction(action(if (empty) "提问" else "追问", REPLY, p, anchor))
+            if (!running && !waiting && !parked) addAction(action(if (empty) "提问" else "追问", REPLY, p, anchor))
             addAction(action("小窗", MINI, p, anchor))
             if (running && live != null && !live.stopping) addAction(action("停止", STOP, p, live.id))
             if (!running && !empty) addAction(action("新对话", NEW, p, anchor))

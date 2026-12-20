@@ -19,7 +19,7 @@ data class MessageEntity(
     val role: String,
     val content: String,
     val createdAt: Long,
-    /** [TYPE_NORMAL] 或 [TYPE_APPROVAL] */
+    /** [TYPE_NORMAL]、[TYPE_APPROVAL] 或等待网络恢复的 [TYPE_PAUSED_RUN]。 */
     val type: String = TYPE_NORMAL,
     /** 审批选项，使用 \n 连接存储 */
     val optionsJson: String = "",
@@ -62,6 +62,8 @@ data class MessageEntity(
         const val ROLE_SYSTEM = "system"
 
         const val TYPE_NORMAL = "normal"
+        // A parked assistant run is distinct from an explicit stop or a terminal server error.
+        const val TYPE_PAUSED_RUN = "paused_run"
         const val TYPE_APPROVAL = "approval"
 
         const val STATUS_PENDING = "pending"

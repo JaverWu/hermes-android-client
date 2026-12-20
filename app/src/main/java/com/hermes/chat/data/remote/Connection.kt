@@ -113,6 +113,16 @@ internal fun privateAddress(ip: InetAddress): Boolean {
 }
 
 open class Problem(val human: String) : IOException(human)
+internal class StreamClosed : Problem("回复中途断开")
+
+/** Only for safe reads. Never used to replay a prompt, tool action, approval or stop. */
+internal fun IOException.temporaryForRead(): Boolean = when (this) {
+    is Status -> code in setOf(408, 425, 429) || code in 500..599
+    is StreamClosed -> true
+    is Problem, is UnknownServiceException, is javax.net.ssl.SSLHandshakeException,
+    is javax.net.ssl.SSLPeerUnverifiedException -> false
+    else -> true
+}
 class Status(val code: Int, route: Route) : Problem(when (code) {
     401 -> "API 密钥未通过验证，请检查 Hermes 设置"
     403 -> if (route == Route.TUNNEL) "访问被拒绝，请检查 Cloudflare Access 和 API 密钥" else "访问被拒绝，请检查 API 密钥"

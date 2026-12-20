@@ -65,6 +65,10 @@ class MainActivity : ComponentActivity() {
         getSystemService(NotificationManager::class.java).cancel(1432)
         model.onForeground()
     }
+    override fun onResume() {
+        super.onResume()
+        hermes.onChatVisible()
+    }
     override fun onStop() {
         hermes.visible = false
         super.onStop()

@@ -37,6 +37,8 @@ fun SettingsPage(vm: HomeModel) {
     val a = vm.appearance
     val ready by vm.engine.connected.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var screenOff by remember { mutableStateOf(false) }
+    if (screenOff) ScreenOffSettings(vm) { screenOff = false }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         vm.update(a.copy(notifications = it))
         if (!it) vm.alert("未开启通知，仍会在本机保存回复")
@@ -74,6 +76,9 @@ fun SettingsPage(vm: HomeModel) {
                 NavRow(Icons.Rounded.NotificationsActive, "通知栏对话",
                     if (quick.enabled && vm.app.quick.granted) "已固定 · 通知不显示正文" else "直接回复、任务进度和快捷小窗") {
                     vm.quickTarget = ""
+                }
+                NavRow(Icons.Rounded.ScreenLockPortrait, "锁屏接收", "自动恢复长任务 · 后台耗电设置") {
+                    screenOff = true
                 }
             }
             Caption("外观")
