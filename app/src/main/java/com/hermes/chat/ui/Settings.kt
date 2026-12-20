@@ -53,7 +53,7 @@ fun SettingsPage(vm: HomeModel) {
             .padding(start = 18.dp, end = 18.dp, bottom = 36.dp)) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Wing(52.dp)
+                HermesMark(52.dp)
                 Column(Modifier.padding(start = 15.dp)) {
                     Text("Hermes", fontWeight = FontWeight.SemiBold, fontSize = 23.sp)
                     Text("Android  ·  ${BuildConfig.VERSION_NAME}", color = P.secondary, fontSize = 13.sp)

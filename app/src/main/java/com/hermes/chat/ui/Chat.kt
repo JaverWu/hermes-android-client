@@ -171,7 +171,7 @@ private fun Welcome(connect: () -> Unit) {
         val tall = maxHeight > 520.dp
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 25.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            if (tall) Emblem() else Wing(54.dp)
+            if (tall) Emblem() else HermesMark(54.dp)
             Spacer(Modifier.height(15.dp))
             Text("Hermes", fontSize = 46.sp, lineHeight = 55.sp, fontFamily = FontFamily.Serif,
                 letterSpacing = (-1.6).sp, color = P.ink, fontWeight = FontWeight.SemiBold)
@@ -190,7 +190,7 @@ private fun Prompts(ime: Boolean, pick: (String) -> Unit) {
         val compact = ime || maxHeight < 430.dp
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            if (compact) Wing(50.dp) else Emblem()
+            if (compact) HermesMark(50.dp) else Emblem()
             Spacer(Modifier.height(if (compact) 16.dp else 9.dp))
             Text("今天想聊点什么？", fontSize = if (compact) 21.sp else 25.sp, lineHeight = 34.sp,
                 fontWeight = FontWeight.SemiBold, letterSpacing = (-.7).sp)

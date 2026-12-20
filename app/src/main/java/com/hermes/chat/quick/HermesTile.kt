@@ -27,7 +27,7 @@ class HermesTile : TileService() {
                 tile.subtitle = when {
                     !p.enabled -> "设置快捷对话"
                     turn != null -> turn.safeLabel()
-                    else -> "打开小窗"
+                    else -> "输入消息"
                 }
                 tile.contentDescription = "问 Hermes，" + tile.subtitle
                 runCatching { tile.updateTile() }
@@ -44,7 +44,7 @@ class HermesTile : TileService() {
         val p = app.quick.selected
         val intent = if (p.enabled) {
             app.quick.refresh()
-            app.quick.miniIntent(p)
+            app.quick.miniIntent(p, writing = app.engine.live.value[p.cid] == null)
         } else Intent(this, MainActivity::class.java).setAction(SETUP)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (Build.VERSION.SDK_INT >= 34) {

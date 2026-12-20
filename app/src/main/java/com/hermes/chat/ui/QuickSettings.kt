@@ -92,12 +92,12 @@ fun QuickSettings(vm: HomeModel, cid: String, close: () -> Unit) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 19.dp, end = 19.dp, bottom = 16.dp)) {
             Text(if (rebind) "固定到通知栏" else "通知栏对话", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
             Text(if (rebind) "通知栏将一直回复这段对话。此前固定的记录仍会保留。"
-                else "下拉通知栏，直接发消息。点「小窗」查看回复，关闭后回到刚才的应用。",
+                else "下拉后点输入栏，直接开始打字。点「小窗」只查看回复，关闭后回到刚才的应用。",
                 fontSize = 14.sp, lineHeight = 22.sp, color = P.secondary, modifier = Modifier.padding(vertical = 12.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(P.panel)
                 .border(1.dp, P.border, RoundedCornerShape(22.dp)).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Wing(32.dp)
+                    HermesMark(32.dp)
                     Column(Modifier.padding(start = 12.dp).weight(1f)) {
                         Text("Hermes", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text("正在回复　·　已收 128 字", fontSize = 13.sp, color = P.secondary)
@@ -124,7 +124,7 @@ fun QuickSettings(vm: HomeModel, cid: String, close: () -> Unit) {
                     close()
                     ctx.startActivity(center.miniIntent(p))
                 }
-                NavRow(Icons.Rounded.DashboardCustomize, "添加到控制中心", "用「问 Hermes」直接打开小窗", onClick = ::offerTile)
+                NavRow(Icons.Rounded.DashboardCustomize, "添加到控制中心", "点「问 Hermes」直接输入消息", onClick = ::offerTile)
                 TextButton(onClick = { center.refresh(); close(); vm.alert("已重新显示通知栏对话") },
                     modifier = Modifier.fillMaxWidth()) { Text("重新显示通知") }
             }

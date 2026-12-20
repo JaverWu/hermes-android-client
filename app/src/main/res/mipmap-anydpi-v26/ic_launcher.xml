@@ -1,5 +1,5 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/icon_bg" />
-    <foreground android:drawable="@drawable/ic_wing" />
-    <monochrome android:drawable="@drawable/ic_wing" />
+    <foreground android:drawable="@drawable/ic_hermes_launcher" />
+    <monochrome android:drawable="@drawable/ic_hermes_launcher" />
 </adaptive-icon>

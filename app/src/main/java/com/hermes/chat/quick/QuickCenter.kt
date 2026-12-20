@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.SystemClock
+import android.widget.RemoteViews
 import kotlinx.coroutines.channels.Channel
 import com.hermes.chat.*
 import com.hermes.chat.data.local.MessageEntity
@@ -95,7 +96,7 @@ class QuickCenter(private val app: HermesApplication) {
 
     fun mainIntent(p: QuickPrefs) = target(MainActivity::class.java, OPEN, p)
         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-    fun miniIntent(p: QuickPrefs) = target(QuickChatActivity::class.java, MINI, p)
+    fun miniIntent(p: QuickPrefs, writing: Boolean = false) = target(QuickChatActivity::class.java, if (writing) WRITE else MINI, p)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
     private fun target(clazz: Class<*>, actionName: String, p: QuickPrefs, anchor: String = "") =
@@ -133,6 +134,15 @@ class QuickCenter(private val app: HermesApplication) {
         common(PROGRESS, fixedIntent(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)))
             .setContentTitle("Hermes").setContentText(text).setOngoing(ongoing).setAutoCancel(!ongoing).build()
 
+    // Android owns the notification shade. A tap opens the actual private text field in
+    // QuickChatActivity. No question, answer or draft crosses into RemoteViews.
+    private fun prompt(open: PendingIntent, label: String) =
+        RemoteViews(app.packageName, R.layout.quick_prompt).apply {
+            setTextViewText(R.id.prompt_label, label)
+            setContentDescription(R.id.quick_input, "打开快捷小窗并输入消息")
+            setOnClickPendingIntent(R.id.quick_input, open)
+        }
+
     private fun card(p: QuickPrefs, last: MessageEntity?, live: Live?, hint: String?): Notification {
         val waiting = !last?.requestJson.isNullOrBlank() || live?.label == "等待你的确认"
         val orphan = live == null && last?.isStreaming == true
@@ -155,16 +165,23 @@ class QuickCenter(private val app: HermesApplication) {
             waiting -> "打开 Hermes 查看请求详情并决定是否允许"
             running -> "可以离开应用，回复会保存到这段对话"
             failed -> "已保留记录，点开查看或重试"
-            empty -> "点「提问」直接输入，也可以打开小窗"
-            else -> "点「小窗」查看回复，或直接追问"
+            empty -> "点一下打开小窗，直接输入"
+            else -> "点开小窗输入，或直接追问"
         }
         val details = buildList {
             if (running) {
                 live?.route?.let { add(it.label) }
                 if (!reply?.content.isNullOrEmpty()) add("已收 ${reply!!.content.length} 字")
-            } else add("固定对话")
+            } else add(when {
+                waiting -> "需要确认"
+                failed -> "回复未完成"
+                empty -> "快捷对话"
+                else -> "已回复"
+            })
         }.joinToString(" · ")
-        return common(CHANNEL, fixedIntent(mainIntent(p))).apply {
+        val writable = !running && !waiting && hint == null
+        val open = if (writable) fixedIntent(miniIntent(p, writing = true)) else fixedIntent(mainIntent(p))
+        return common(CHANNEL, open).apply {
             setOngoing(true)
             setAutoCancel(false)
             setCategory(if (running) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_MESSAGE)
@@ -176,7 +193,18 @@ class QuickCenter(private val app: HermesApplication) {
                 if (last != null) { setWhen(last.createdAt); setUsesChronometer(true); setShowWhen(true) }
                 if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             }
-            setStyle(Notification.BigTextStyle().bigText(body))
+            if (writable) {
+                val field = when {
+                    failed -> "回复未完成 · 继续对话"
+                    empty -> "问问 Hermes…"
+                    else -> "继续问 Hermes…"
+                }
+                setStyle(Notification.DecoratedCustomViewStyle())
+                setCustomContentView(prompt(open, field))
+                setCustomBigContentView(prompt(open, field))
+            } else {
+                setStyle(Notification.BigTextStyle().bigText(body))
+            }
             val anchor = last?.id.orEmpty()
             if (!running && !waiting) addAction(action(if (empty) "提问" else "追问", REPLY, p, anchor))
             addAction(action("小窗", MINI, p, anchor))
@@ -281,6 +309,7 @@ class QuickCenter(private val app: HermesApplication) {
         const val NEW = "hermes.quick.NEW"
         const val OPEN = "hermes.quick.OPEN"
         const val MINI = "hermes.quick.MINI"
+        const val WRITE = "hermes.quick.WRITE"
         const val INPUT = "hermes.quick.text"
         const val ANCHOR = "last"
         private const val CID = "conversation"

@@ -15,6 +15,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -52,7 +58,7 @@ class QuickChatActivity : ComponentActivity() {
                 LaunchedEffect(Unit) { finish() }
             } else key(p.generation) {
                 HermesTheme(app.settings.appearance.mode) {
-                    QuickWindow(app, p, { finish() }) {
+                    QuickWindow(app, p, ticket, { finish() }) {
                         if (app.quick.valid(ticket, p)) startActivity(app.quick.mainIntent(p))
                         finish()
                     }
@@ -60,7 +66,11 @@ class QuickChatActivity : ComponentActivity() {
             }
         }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); ticket = intent }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        ticket = intent
+    }
     override fun onResume() {
         super.onResume()
         if (getSystemService(KeyguardManager::class.java).isDeviceLocked) finish()
@@ -68,9 +78,12 @@ class QuickChatActivity : ComponentActivity() {
 }
 
 @Composable
-private fun QuickWindow(app: HermesApplication, p: QuickPrefs, close: () -> Unit, full: () -> Unit) {
+private fun QuickWindow(app: HermesApplication, p: QuickPrefs, entry: Intent?, close: () -> Unit, full: () -> Unit) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val window = LocalWindowInfo.current
+    val editor = remember { FocusRequester() }
+    var needsFocus by remember(entry) { mutableStateOf(entry?.action == QuickCenter.WRITE) }
     val focus = LocalFocusManager.current
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -90,6 +103,20 @@ private fun QuickWindow(app: HermesApplication, p: QuickPrefs, close: () -> Unit
         if (!loaded) error = "请打开 Hermes 检查本机记录"
     }
     LaunchedEffect(last?.id) { if (rows.isNotEmpty()) list.scrollToItem(0) }
+    // Wait for the shade to relinquish the window. Do this only once per explicit tap.
+    // Replies, recompositions and the keyboard Back action must never steal focus again.
+    LaunchedEffect(entry, loaded, messages != null) {
+        if (!needsFocus || !loaded || messages == null) return@LaunchedEffect
+        needsFocus = false
+        if (waiting || live != null) return@LaunchedEffect
+        snapshotFlow { window.isWindowFocused }.first { it }
+        withFrameNanos { }
+        if (!waiting && app.quick.valid(entry) && app.engine.live.value[p.cid] == null) {
+            editor.requestFocus()
+            withFrameNanos { }
+            keyboard?.show()
+        }
+    }
     fun change(value: String) {
         if (value.length <= 64000) {
             text = value
@@ -131,7 +158,7 @@ private fun QuickWindow(app: HermesApplication, p: QuickPrefs, close: () -> Unit
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(start = 17.dp, end = 7.dp, top = 7.dp, bottom = 6.dp)
                     .heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Wing(34.dp)
+                    HermesMark(34.dp)
                     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                         Text("Hermes", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                         val stage = live?.let { task ->
@@ -175,7 +202,7 @@ private fun QuickWindow(app: HermesApplication, p: QuickPrefs, close: () -> Unit
                                             Markdown(body, 15)
                                         } else if (m.isStreaming && m.requestJson.isBlank()) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Wing(23.dp)
+                                                HermesMark(23.dp)
                                                 Spacer(Modifier.width(9.dp))
                                                 Dots()
                                             }
@@ -204,7 +231,9 @@ private fun QuickWindow(app: HermesApplication, p: QuickPrefs, close: () -> Unit
                 } else Row(Modifier.padding(10.dp).fillMaxWidth().clip(RoundedCornerShape(23.dp)).background(P.field)
                     .padding(start = 15.dp, end = 3.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(value = text, onValueChange = ::change, readOnly = submitting, maxLines = 4,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp).heightIn(min = 41.dp)
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                        modifier = Modifier.weight(1f).focusRequester(editor).padding(end = 8.dp).heightIn(min = 41.dp)
                             .semantics { contentDescription = "快捷消息" },
                         textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, lineHeight = 22.sp, color = P.ink),
                         cursorBrush = SolidColor(P.gold), decorationBox = { inner ->

@@ -239,6 +239,51 @@ class DeviceTest {
         action.actionIntent.send(app, 0, intent)
     }
 
+    @Suppress("DEPRECATION")
+    @Test fun composerIsVisibleCollapsedAndExpandedAndFocusIsExplicit() {
+        val cid = id()
+        val n = runBlocking {
+            enableCard(cid)
+            cardState("compose-entry", cid) { action("提问") != null }
+            notification()!!
+        }
+        val p = app.quick.selected
+        assertNotEquals(n.contentIntent, action("小窗")!!.actionIntent)
+        if (Build.VERSION.SDK_INT >= 31) assertTrue(n.contentIntent.isImmutable)
+        ui.runOnUiThread {
+            listOf(n.contentView, n.bigContentView).forEach { layout ->
+                assertNotNull(layout)
+                val rendered = layout!!.apply(ui.activity, android.widget.FrameLayout(ui.activity))
+                val label = rendered.findViewById<android.widget.TextView>(R.id.prompt_label)
+                assertEquals("问问 Hermes…", label.text.toString())
+                assertTrue(rendered.findViewById<android.view.View>(R.id.quick_input).hasOnClickListeners())
+            }
+            ui.activity.startActivity(app.quick.miniIntent(p, writing = true))
+        }
+        val input = hasContentDescription("快捷消息")
+        ui.waitUntil(16000) { ui.onAllNodes(input and isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(input).performTextInput("hello")
+        ui.onNode(input).performImeAction()
+        runBlocking {
+            cardState("sent", cid) {
+                messages(cid).size == 2 && cid !in app.engine.live.value && action("追问") != null
+            }
+            assertTrue(messages(cid).last().content.contains("你好"))
+        }
+        ui.onNode(input).assertIsNotFocused()
+        ui.onNodeWithContentDescription("关闭小窗").performClick()
+        ui.waitUntil(10000) { ui.onAllNodes(input).fetchSemanticsNodes().isEmpty() }
+        ui.runOnUiThread {
+            val after = notification()!!
+            val rendered = after.contentView!!.apply(ui.activity, android.widget.FrameLayout(ui.activity))
+            assertEquals("继续问 Hermes…", rendered.findViewById<android.widget.TextView>(R.id.prompt_label).text.toString())
+            ui.activity.startActivity(app.quick.miniIntent(p))
+        }
+        ui.waitUntil(12000) { ui.onAllNodes(input).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(input).assertIsNotFocused()
+        ui.onNodeWithContentDescription("关闭小窗").performClick()
+    }
+
     @Test fun quickRepliesArePrivateAndPinnedAndDoNotReplay() = runBlocking {
         val cid = id()
         enableCard(cid)

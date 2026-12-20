@@ -39,13 +39,13 @@ fun Home(vm: HomeModel) {
     Box(Modifier.fillMaxSize().background(P.paper).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         when {
             vm.bootIssue -> Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Wing(56.dp)
+                HermesMark(56.dp)
                 Spacer(Modifier.height(18.dp))
                 Text("未能打开本机记录", fontWeight = FontWeight.SemiBold, fontSize = 21.sp)
                 Text("请保留旧版和本机数据，重新打开应用。若仍无法导入，请检查手机剩余空间。", color = P.secondary,
                     modifier = Modifier.padding(top = 12.dp))
             }
-            !vm.loaded -> Box(Modifier.align(Alignment.Center)) { Wing(60.dp) }
+            !vm.loaded -> Box(Modifier.align(Alignment.Center)) { HermesMark(60.dp) }
             else -> {
                 val flow = remember { vm.db.conversationDao().getAll() }
                 val chats by flow.collectAsStateWithLifecycle(emptyList())
@@ -117,7 +117,7 @@ private fun History(vm: HomeModel, chats: List<ConversationEntity>, active: Map<
     LaunchedEffect(q) { list.scrollToItem(0) }
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 13.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            Wing(32.dp)
+            HermesMark(32.dp)
             Text("Hermes", Modifier.weight(1f).padding(start = 10.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold)
             ActionIcon(Icons.Rounded.Close, "收起侧栏", tint = P.secondary) { close() }
         }

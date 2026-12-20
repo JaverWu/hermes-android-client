@@ -95,11 +95,12 @@ fun Primary(text: String, modifier: Modifier = Modifier, icon: ImageVector? = nu
 }
 
 @Composable
-fun Wing(size: Dp = 30.dp, tile: Boolean = true) {
-    Box(Modifier.size(size).then(if (tile) Modifier.clip(RoundedCornerShape(30))
-        .background(Brush.verticalGradient(listOf(Color(0xFF37332F), Color(0xFF1C1B19)))) else Modifier),
-        contentAlignment = Alignment.Center) {
-        Image(painterResource(R.drawable.ic_wing), null, Modifier.fillMaxSize().scale(if (tile) 1.12f else 1.6f))
+fun HermesMark(size: Dp = 30.dp) {
+    val shape = RoundedCornerShape(30)
+    Box(Modifier.size(size).clip(shape).background(Color.White)
+        .border(.65.dp, Color(0x16000000), shape), contentAlignment = Alignment.Center) {
+        val asset = if (size > 30.dp) R.drawable.hermes_face else R.drawable.hermes_glyph
+        Image(painterResource(asset), null, Modifier.fillMaxSize(.91f))
     }
 }
 
@@ -136,7 +137,7 @@ fun Emblem(modifier: Modifier = Modifier) {
             drawCircle(p.gold.copy(.48f), 1.8.dp.toPx(), center + Offset(r*1.1f,r*.17f))
         }
         Box(Modifier.shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = Color(0xFFBB7026), spotColor = Color(0xFF824517))) {
-            Wing(70.dp)
+            HermesMark(70.dp)
         }
     }
 }

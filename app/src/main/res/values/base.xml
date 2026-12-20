@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Hermes</string>
     <color name="launch_bg">#FCFAF6</color>
-    <color name="icon_bg">#211F1C</color>
+    <color name="icon_bg">#FFFFFF</color>
     <style name="Theme.Hermes" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/launch_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

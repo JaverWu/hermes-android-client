@@ -1,3 +1,2 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFF" android:pathData="M6,4H11L9,10H13L15,4H23L21,7H18L14,20H9L11,14H7L5,20H1Z"/>
-</vector>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/hermes_glyph" android:filter="true" android:tint="#FFFFFFFF" />

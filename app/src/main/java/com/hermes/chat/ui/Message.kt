@@ -79,7 +79,7 @@ fun Message(vm: HomeModel, m: MessageEntity, live: Live?, last: Boolean, hide: (
         m.role == "assistant" -> {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Wing(26.dp)
+                    HermesMark(26.dp)
                     Text("Hermes", Modifier.padding(start = 9.dp, end = 8.dp), fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp, color = P.ink)
                     if (reading) Text("已暂停跟随", fontSize = 11.sp, color = P.muted)

@@ -5,7 +5,7 @@ target=Path(sys.argv[1])
 target.mkdir(exist_ok=True,parents=True)
 stage=target/'迁移组件/transfer.apk'
 stage.parent.mkdir(exist_ok=True)
-release=target/'Hermes-2.1.0.apk'
+release=target/'Hermes-2.2.0.apk'
 shutil.copyfile(base/'staging/local-transfer.apk',stage)
 stage29=target/'迁移组件/transfer-api29.apk'
 shutil.copyfile(base/'staging/compat-transfer.apk',stage29)
