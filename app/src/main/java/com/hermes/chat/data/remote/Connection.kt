@@ -2,6 +2,8 @@ package com.hermes.chat.data.remote
 
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Response
+import org.json.JSONObject
 import java.io.IOException
 import java.net.*
 import javax.net.ssl.SSLException
@@ -123,9 +125,30 @@ internal fun IOException.temporaryForRead(): Boolean = when (this) {
     is javax.net.ssl.SSLPeerUnverifiedException -> false
     else -> true
 }
-class Status(val code: Int, route: Route) : Problem(when (code) {
-    401 -> "API 密钥未通过验证，请检查 Hermes 设置"
-    403 -> if (route == Route.TUNNEL) "访问被拒绝，请检查 Cloudflare Access 和 API 密钥" else "访问被拒绝，请检查 API 密钥"
+/** A proxied origin error also carries cf-ray. Use the challenge or the error
+ * envelope as well, and never include raw headers or server text in a message. */
+internal fun Response.status(route: Route): Status {
+    if (route != Route.TUNNEL || code !in setOf(401, 403)) return Status(code, route)
+    val challenge = header("WWW-Authenticate").orEmpty()
+    val edge = header("cf-ray") != null
+    val body = runCatching { JSONObject(peekBody(4096L).string()) }.getOrNull()
+    val hint = when {
+        challenge.contains("cloudflareaccess.com", true) || challenge.contains("/cdn-cgi/access/", true) ||
+            header("cf-mitigated") != null -> "请检查 Cloudflare Access 服务令牌和访问策略"
+        body?.has("error") == true || challenge.startsWith("Bearer ", true) ->
+            "Hermes 验证失败，请检查 API 密钥"
+        edge && body?.optString("message")?.contains("unauthorized", true) == true ->
+            "Cloudflare Access 验证失败，请检查 Client ID 和 Secret"
+        edge && header("Content-Type").orEmpty().contains("text/html", true) ->
+            "Cloudflare 拒绝访问，请检查 Access 和安全规则"
+        else -> null
+    }
+    return Status(code, route, hint)
+}
+
+class Status(val code: Int, route: Route, hint: String? = null) : Problem(hint ?: when (code) {
+    401, 403 -> if (route == Route.TUNNEL) "验证失败，请检查 Cloudflare Access 和 Hermes API 密钥（$code）"
+        else "Hermes 验证失败，请检查 API 密钥"
     in 300..399 -> if (route == Route.TUNNEL) "地址被重定向，请检查 Cloudflare Access 或域名" else "地址被重定向，请填写最终 API 地址"
     404, 405 -> "找不到 API，请检查端口、路径和 API Server"
     409 -> "任务状态已变化，或该会话仍有任务在执行"
@@ -139,7 +162,9 @@ class Status(val code: Int, route: Route) : Problem(when (code) {
 /** Never expose transport exceptions, server bodies, keys, hosts or prompts to UI or logs. */
 fun Throwable.readable(): String = when (this) {
     is Problem -> human
-    is SSLException -> "HTTPS 证书验证失败，请检查域名和证书"
+    is javax.net.ssl.SSLPeerUnverifiedException -> "HTTPS 证书验证失败，请检查域名和证书"
+    is SSLException -> if (generateSequence<Throwable>(this) { it.cause }.take(5).any { it is java.security.cert.CertificateException })
+        "HTTPS 证书验证失败，请检查域名和证书" else "HTTPS 连接中断，请检查网络后重试"
     is java.io.InterruptedIOException -> "等待超时，请检查当前网络"
     is java.net.ProtocolException -> "网关协议异常，请确认目标是 API Server"
     is java.io.EOFException -> "连接被关闭，请检查代理或服务器"

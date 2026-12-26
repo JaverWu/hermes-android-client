@@ -58,7 +58,7 @@ fun SettingsPage(vm: HomeModel) {
                 HermesMark(52.dp)
                 Column(Modifier.padding(start = 15.dp)) {
                     Text("Hermes", fontWeight = FontWeight.SemiBold, fontSize = 23.sp)
-                    Text("Android  ·  ${BuildConfig.VERSION_NAME}", color = P.secondary, fontSize = 13.sp)
+                    Text("Android  ·  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = P.secondary, fontSize = 13.sp)
                 }
             }
             Caption("我的小主机")
@@ -160,6 +160,7 @@ fun ConnectPage(vm: HomeModel) {
     var advanced by remember { mutableStateOf(false) }
     var guide by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf<Connection?>(null) }
     var report by remember { mutableStateOf<Map<Route, Pair<Boolean, String>>>(emptyMap()) }
     var error by remember { mutableStateOf("") }
     var discard by remember { mutableStateOf(false) }
@@ -197,19 +198,21 @@ fun ConnectPage(vm: HomeModel) {
         error = ""
         scope.launch {
             busy = true
+            testing = snap
             try {
-                val results = snap.candidates(Route.AUTO).map { ep ->
-                    async {
+                val checks = snap.candidates(Route.AUTO)
+                val jobs = checks.map { ep ->
+                    launch {
                         val result = try {
                             val ready = vm.app.api.probe(snap, ep)
                             val kind = if (ready.runs && c.protocol != Protocol.CHAT) "支持长任务" else "流式对话"
                             true to "已连接 · ${ready.latency} ms · $kind"
                         } catch (e: Exception) { false to e.readable() }
-                        ep.route to result
+                        if (snap == c) report = report + (ep.route to result)
                     }
-                }.awaitAll().toMap()
-                if (snap == c) report = results
-            } catch (e: Exception) { error = e.readable() } finally { busy = false }
+                }
+                jobs.forEach { it.join() }
+            } catch (e: Exception) { error = e.readable() } finally { busy = false; testing = null }
         }
     }
     BackHandler { leave() }
@@ -277,6 +280,8 @@ fun ConnectPage(vm: HomeModel) {
         }
         Column(Modifier.widthIn(max = MaxWidth).fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
             if (error.isNotBlank()) Text(error, Modifier.padding(bottom = 9.dp), color = P.red, fontSize = 13.sp)
+            if (testing == c && c.tunnel.isNotBlank() && Route.TUNNEL !in report)
+                Text("正在检测公网，最多等待 30 秒", Modifier.padding(bottom = 6.dp), color = P.secondary, fontSize = 13.sp)
             report.forEach { (route, info) ->
                 Text("${route.label}　${info.second}", Modifier.padding(bottom = 6.dp),
                     color = if (info.first) P.green else P.red, fontSize = 13.sp)

@@ -236,6 +236,7 @@ private fun Transcript(vm: HomeModel, cid: String, live: Live?, hide: () -> Unit
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var highlight by remember { mutableStateOf<String?>(null) }
+    var detailId by remember(cid) { mutableStateOf<String?>(null) }
     val jump by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 220 } }
     // Reverse layout follows the latest token. While reading earlier text, retain the visible
     // snapshot so that appending new lines to the first item cannot push the reader away.
@@ -273,8 +274,16 @@ private fun Transcript(vm: HomeModel, cid: String, live: Live?, hide: () -> Unit
                     }
                     val snapshot = if (idx == 0 && jump && m.requestJson.isEmpty()) reading else null
                     val displayed = snapshot ?: m
-                    Message(vm, displayed, live?.takeIf { it.id == m.id }, idx == 0, hide, focusInput, snapshot != null)
+                    Message(vm, displayed, live?.takeIf { it.id == m.id }, idx == 0, hide, focusInput, snapshot != null) {
+                        hide()
+                        detailId = m.id
+                    }
                 }
+            }
+        }
+        detailId?.let { id ->
+            rows.firstOrNull { it.id == id }?.let { message ->
+                key(cid, id) { ReplyDetails(message) { detailId = null } }
             }
         }
         AnimatedVisibility(jump, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {

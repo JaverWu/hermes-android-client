@@ -2,6 +2,7 @@ package com.hermes.chat
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.hermes.chat.data.preferences.Draft
@@ -376,6 +377,84 @@ class DeviceTest {
         assertEquals(Notification.VISIBILITY_SECRET, n.visibility)
         app.engine.stop(cid)
         done(cid)
+    }
+
+    private fun showFixture(prompt: String): String {
+        val cid = id()
+        runBlocking {
+            send(cid, prompt)
+            done(cid)
+            assertTrue(messages(cid).last().failure.isEmpty())
+            withContext(Dispatchers.Main) { vm.open(cid) }
+        }
+        ui.waitUntil(12000) { ui.onAllNodesWithContentDescription("新对话").fetchSemanticsNodes().isNotEmpty() }
+        return cid
+    }
+
+    @Test fun toolDetailsReopenWithoutMovingLongReply() {
+        val cid = showFixture("tools20long")
+        val original = runBlocking { messages(cid).last() }
+        assertEquals(20, original.toolCalls().size)
+        val trigger = "调用了 20 次工具"
+        val close = "关闭详情"
+        val transcript = hasScrollToIndexAction() and hasAnyDescendant(hasText(trigger))
+        ui.waitUntil(12000) { ui.onAllNodes(transcript).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(transcript).performScrollToIndex(1)
+        ui.onNodeWithText(trigger).assertIsDisplayed()
+        fun bodyBounds() = ui.runOnIdle {
+            val body = (ui.activity.window.decorView as android.view.ViewGroup).descendants.filterIsInstance<android.widget.TextView>()
+                .first { it.text.contains("清单已经整理好了") }
+            val visible = android.graphics.Rect()
+            assertTrue(body.isShown && body.getGlobalVisibleRect(visible) && visible.height() > 30)
+            visible
+        }
+        val before = bodyBounds()
+        val anchor = ui.onNodeWithText(trigger).fetchSemanticsNode().boundsInRoot
+        repeat(3) { iteration ->
+            ui.onNodeWithText(trigger).performClick()
+            ui.onNodeWithContentDescription(close).assertIsDisplayed()
+            if (iteration == 0) {
+                val firstTab = ui.onNodeWithText("工具调用 · 20")
+                val noteTab = ui.onNodeWithText("思考过程")
+                val tabBounds = noteTab.fetchSemanticsNode().boundsInRoot
+                ui.onAllNodesWithText("展开预览").onFirst().performClick()
+                ui.onNodeWithText("收起预览").assertExists()
+                noteTab.performClick()
+                ui.onNodeWithText("这是仅用于界面回归的演示记录。").assertIsDisplayed()
+                assertEquals(tabBounds, noteTab.fetchSemanticsNode().boundsInRoot)
+                firstTab.performClick()
+                ui.onNodeWithText("收起预览").assertExists()
+            }
+            ui.onNodeWithTag("tool-records").performScrollToIndex(19)
+            val finalPreview = ui.onNodeWithText("样例 20 · 本地测试数据", substring = true)
+            finalPreview.assertIsDisplayed()
+            val listBounds = ui.onNodeWithTag("tool-records").getUnclippedBoundsInRoot()
+            val previewBounds = finalPreview.getUnclippedBoundsInRoot()
+            assertTrue(previewBounds.top >= listBounds.top && previewBounds.bottom <= listBounds.bottom)
+            if (iteration == 0) {
+                val lastPosition = finalPreview.fetchSemanticsNode().boundsInRoot
+                ui.onNodeWithText("思考过程").performClick()
+                ui.onNodeWithText("工具调用 · 20").performClick()
+                assertEquals(lastPosition, finalPreview.fetchSemanticsNode().boundsInRoot)
+            }
+            if (iteration == 1) androidx.test.espresso.Espresso.pressBack()
+            else ui.onNodeWithContentDescription(close).performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithText(trigger).assertIsDisplayed()
+            assertEquals(anchor, ui.onNodeWithText(trigger).fetchSemanticsNode().boundsInRoot)
+            assertEquals(before, bodyBounds())
+        }
+        assertEquals(original, runBlocking { messages(cid).last() })
+    }
+
+    @Test fun reasoningOnlyAndConversationSwitchDismissDetails() {
+        showFixture("note-only")
+        ui.waitUntil(8000) { ui.onAllNodesWithText("思考过程").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("思考过程").performClick()
+        ui.onNodeWithText("这是仅用于界面回归的演示记录。").assertIsDisplayed()
+        ui.runOnIdle { vm.open("") }
+        ui.waitUntil(6000) { ui.onAllNodesWithContentDescription("关闭详情").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("这是仅用于界面回归的演示记录。").assertDoesNotExist()
     }
 
     @Test fun composeSmokeAndSearch() {

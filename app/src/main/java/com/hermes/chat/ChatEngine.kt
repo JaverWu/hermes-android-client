@@ -240,7 +240,21 @@ class ChatEngine(private val app: HermesApplication) {
 
         /** A network handoff just after tapping Send can interrupt the probe, too.
          * Only probe GETs are retried here. Leave immediately once a route is ready. */
-        private suspend fun firstRoute(): Ready {
+        private suspend fun firstRoute(): Ready = coroutineScope {
+            val candidates = cfg.candidates()
+            if (candidates.none { it.route == Route.TUNNEL }) return@coroutineScope connectWithRetry(8_000L)
+            val budget = TUNNEL_BUDGET_MS + if (candidates.size > 1) 1500L else 0L
+            val progress = launch {
+                delay(3500)
+                if (!stopping && selected == null && !reconnecting) status("正在连接公网，消息尚未发送")
+            }
+            try {
+                withTimeoutOrNull(budget) { connectWithRetry(budget) }
+                    ?: throw java.net.SocketTimeoutException()
+            } finally { progress.cancelAndJoin() }
+        }
+
+        private suspend fun connectWithRetry(budget: Long): Ready {
             val start = SystemClock.elapsedRealtime()
             var attempts = 0
             while (true) {
@@ -250,7 +264,7 @@ class ChatEngine(private val app: HermesApplication) {
                 } catch (e: IOException) {
                     currentCoroutineContext().ensureActive()
                     if (!e.temporaryForRead() || (e is Status && e.code == 429) ||
-                        attempts >= 2 || SystemClock.elapsedRealtime() - start >= 8_000L) throw e
+                        attempts >= 2 || SystemClock.elapsedRealtime() - start >= budget) throw e
                     reconnecting = true
                     status("等待网络恢复")
                     waitOrWake(700L shl attempts, revision)
@@ -275,7 +289,13 @@ class ChatEngine(private val app: HermesApplication) {
                     val runs = history.last().attachments.isEmpty() &&
                         (cfg.protocol == Protocol.RUNS || (cfg.protocol == Protocol.AUTO && ready.runs))
                     if (runs) {
-                        val run = api.create(cfg, ready, history, session, id)
+                        val run = try {
+                            api.create(cfg, ready, history, session, id)
+                        } catch (e: IOException) {
+                            currentCoroutineContext().ensureActive()
+                            if (e is Status || !e.temporaryForRead()) throw e
+                            throw Problem("${e.readable()}。无法确认消息是否送达，未自动重发")
+                        }
                         withContext(NonCancellable) {
                             row = row.copy(runId = run, resumable = true)
                             writes.withLock { persist() }
@@ -407,7 +427,8 @@ class ChatEngine(private val app: HermesApplication) {
                             }
                         }
                         status("正在恢复回复", keepCpu = pending == null)
-                        if (revision != wakeups.value) ready = null
+                        if (revision != wakeups.value ||
+                            (ready?.endpoint?.route == Route.TUNNEL && e !is Problem)) ready = null
                         continue
                     }
                     if (!e.temporaryForRead()) throw e

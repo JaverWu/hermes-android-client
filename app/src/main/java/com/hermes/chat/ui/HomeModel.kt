@@ -49,7 +49,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 if (loaded && app.visible) {
                     engine.connected.value = null
-                    check(450)
+                    check(450, reuse = true)
                 }
             }
         }
@@ -75,7 +75,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
                 app.quick.introduced = true
             }
             runCatching { cm.registerDefaultNetworkCallback(network) }
-            check()
+            check(reuse = true)
         }
     }
 
@@ -85,7 +85,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
 
     fun onForeground() {
         if (loaded) {
-            check()
+            check(reuse = true)
             if (app.quick.selected.enabled) app.quick.refresh()
         }
     }
@@ -107,7 +107,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
 
     fun alert(message: String) { alerts.trySend(message) }
 
-    fun check(delayMs: Long = 0) {
+    fun check(delayMs: Long = 0, reuse: Boolean = false) {
         checkJob?.cancel()
         if (!cfg.configured) return
         val active = cfg
@@ -115,7 +115,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
             connection = ConnectionState(true)
             delay(delayMs)
             try {
-                val ready = app.api.choose(active)
+                val ready = app.api.choose(active, reuse = reuse)
                 ensureActive()
                 engine.connected.value = ready
                 connection = ConnectionState()

@@ -87,6 +87,10 @@ class H(BaseHTTPRequestHandler):
    if q=="context":response='context-ok' if len(o.get('conversation_history',[]))>=2 else 'no-history'
    if q in ('drop','sleep-gap'):response="中断后完整取回，没有二次发送。"
    if q=="big":response="## 一份长清单\n\n"+"\n\n".join(str(i)+". "+text for i in range(28))
+   if q in ("tools20", "tools20long"):
+    response="## 清单已经整理好了\n\n一共整理了 **20 条样例**，其中 1 条没有通过校验。\n\n- 已完成 19 条\n- 待复核 1 条"
+    if q=="tools20long":response+="\n\n"+"\n\n".join(f"### 样例 {i+1}\n\n"+text for i in range(18))
+   if q=="note-only":response="记录已整理。"
    if q=="approve":response="测试操作已确认。"
    if q=="slow":response="任务已完整完成。"
    if q.startswith("停"):response="任务已停止。"
@@ -105,12 +109,22 @@ class H(BaseHTTPRequestHandler):
      send('tool.started',tool='calculator')
      time.sleep(.55)
      send('tool.completed',tool='calculator',preview='2 + 2 = 4')
+    if q in ("tools20","tools20long","note-only"):
+     send('reasoning.available',text="这是仅用于界面回归的演示记录。")
+    if q in ("tools20","tools20long"):
+     for j in range(20):
+      name=['读取样例','校验记录','生成摘要','更新清单'][j%4]
+      preview=f"样例 {j+1:02d} · 本地测试数据"
+      if j%4==0:preview+="\n"+"\n".join(f"第 {k+1} 行：检查示例中的字段和格式。" for k in range(25))
+      if j==2:preview="有一个字段需要重新确认。"
+      send('tool.started',tool=name,tool_call_id=f"call-{j}")
+      send('tool.failed' if j==2 else 'tool.completed',tool=name,tool_call_id=f"call-{j}",preview=preview)
     if q=='slow':time.sleep(25)
     if q in ('drop','sleep-gap'):time.sleep(1)
     if q=='failure':
      send("run.failed",output="已收到部分结果",partial=True)
      r['status']='failed';return
-    step=30 if q=='big' else 5
+    step=220 if q=='tools20long' else 30 if q=='big' else 5
     for i in range(0,len(response),step):
      if r['status']=='cancelled':return
      send('message.delta',delta=response[i:i+step])

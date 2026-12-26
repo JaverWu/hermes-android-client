@@ -40,7 +40,8 @@ import io.noties.markwon.ext.tables.TablePlugin
 import kotlinx.coroutines.*
 
 @Composable
-fun Message(vm: HomeModel, m: MessageEntity, live: Live?, last: Boolean, hide: () -> Unit, focusInput: () -> Unit, reading: Boolean = false) {
+fun Message(vm: HomeModel, m: MessageEntity, live: Live?, last: Boolean, hide: () -> Unit,
+            focusInput: () -> Unit, reading: Boolean = false, showDetails: () -> Unit) {
     val mine = m.role == "user"
     var retry by remember { mutableStateOf(false) }
     var actions by remember { mutableStateOf(false) }
@@ -89,7 +90,7 @@ fun Message(vm: HomeModel, m: MessageEntity, live: Live?, last: Boolean, hide: (
                             fontSize = 12.sp, color = P.gold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else Text(time, fontSize = 11.sp, color = P.muted)
                 }
-                if (tools.isNotEmpty() || m.reasoning.isNotBlank()) Details(tools, m.reasoning)
+                if (tools.isNotEmpty() || m.reasoning.isNotBlank()) DetailEntry(tools.size, showDetails)
                 if (m.content.isNotBlank()) {
                     when {
                         m.content.length > 180000 || (m.isStreaming && m.content.length > 24000) ->
@@ -171,34 +172,6 @@ internal fun Dots() {
             val alpha by clock.animateFloat(.28f, 1f,
                 infiniteRepeatable(tween(400), RepeatMode.Reverse, StartOffset(i * 130)), label = "进度")
             Box(Modifier.size(4.dp).alpha(alpha).clip(CircleShape).background(P.gold))
-        }
-    }
-}
-
-@Composable
-private fun Details(tools: List<ToolCall>, note: String) {
-    var open by remember { mutableStateOf(false) }
-    Column(Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(P.field)) {
-        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 13.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.AccountTree, null, Modifier.size(16.dp), tint = P.secondary)
-            Text(if (tools.isEmpty()) "思考过程" else "调用了 ${tools.size} 次工具",
-                Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 13.sp, color = P.secondary)
-            Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(18.dp), tint = P.secondary)
-        }
-        AnimatedVisibility(open) {
-            Column(Modifier.padding(start = 13.dp, end = 13.dp, bottom = 12.dp)) {
-                tools.forEach { t ->
-                    Text(t.title, color = if (t.status == "error") P.red else P.ink,
-                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
-                    if (t.preview.isNotBlank()) SelectionContainer {
-                        Text(t.preview, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp, color = P.secondary)
-                    }
-                }
-                if (note.isNotEmpty()) SelectionContainer {
-                    Text(note, fontSize = 13.sp, lineHeight = 21.sp, color = P.secondary)
-                }
-            }
         }
     }
 }

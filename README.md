@@ -1,6 +1,16 @@
-# Hermes for Android · 2.2.2
+# Hermes for Android · 2.2.3
 
 一款连接个人 Hermes 小主机的原生 Android 客户端。Kotlin、Jetpack Compose、Material 3、Room 和 OkHttp。支持 Android 10 及以上。兼容目标是 [Hermes Agent API Server](https://github.com/NousResearch/hermes-agent/blob/main/gateway/platforms/api_server.py)。
+
+## 2.2.3 工具详情和公网连接
+
+- 构建 26 修复长回复中展开工具后正文错位的问题。点击「调用了 … 次工具」打开独立的底部面板，工具列表可以单独滚动，长预览可逐条展开。有思考过程时可在面板中切换查看。下滑、点关闭或使用系统返回键后继续阅读原文。已装 2.2.3 构建 25 的手机可直接覆盖升级。
+
+- 在聊天页顶部点「公网」可以单独验证 Cloudflare Tunnel。自动模式先尝试局域网，双入口下给内网快速检查约 1.5 秒。内网不可用时再检查公网。
+- 公网检查共用 30 秒。优先使用系统解析的首选地址，响应慢时交错尝试 IPv4 和 IPv6，最多 4 条连接。仅并行读取服务能力和模型信息。使用原域名验证 HTTPS，保留系统代理、Cloudflare Access 和 Hermes API 鉴权。
+- 在同一网络、同一配置下，连续对话可在 30 秒内复用检查结果与成功线路。切换网络或修改凭据后重新检查。设置中的「测试连接」始终发起真实检查，局域网与公网分别显示结果。
+- 发送前的网络故障可以自动换线。已提交的消息、停止和审批操作不会自动重发。已有任务编号时按原任务继续接收。若提交后丢失回执，请先检查小主机上的任务状态，尤其是可能执行操作的指令。
+- 连接超时、可识别的 Access 拒绝、Hermes 密钥错误分别提示。来源无法确定时会提示同时检查两层鉴权，不显示服务端原始错误。2.2.2 用户可直接覆盖安装，保留连接设置、对话和通知偏好。
 
 ## 2.2.2 锁屏接收
 
@@ -55,7 +65,7 @@ JDK 17、Android SDK 36、Build Tools 35.0.0、Gradle 8.11.1。通过 `ANDROID_H
 
 ### 测试
 
-JVM 测试覆盖路径、明文范围、鉴权头、真实本机 TLS、隧道切换、重定向、HTTP 重试、SSE、审批、历史、代码块和 UTF-8 文本。设备测试使用自带的模拟小主机。请在专用模拟器上运行，勿将真实账号配置到测试包。设备测试仅向独立的 .lab 测试包授予模拟器上的通知权限。
+JVM 测试覆盖路径、明文范围、鉴权头、真实本机 TLS、双栈切换、慢响应、连接复用与失效、取消、丢失回执、重定向、HTTP 重试、SSE、审批、历史、代码块和 UTF-8 文本。设备测试使用自带的模拟小主机。请在专用模拟器上运行，勿将真实账号配置到测试包。设备测试仅向独立的 .lab 测试包授予模拟器上的通知权限。
 
 ```sh
 # 第一个终端
@@ -68,4 +78,4 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.javerwu.hermes.lab.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-测试服务只监听回环地址，使用虚构的测试令牌。普通测试消息可用 `hello`、`code`、`big`、`slow`、`drop`、`sleep-gap`、`approve`、`tool`、`failure`、`context`。不要向它输入个人内容。
+测试服务只监听回环地址，使用虚构的测试令牌。普通测试消息可用 `hello`、`code`、`big`、`slow`、`drop`、`sleep-gap`、`approve`、`tool`、`failure`、`context`。用 `tools20`、`tools20long`、`note-only` 检查短回复、多屏正文、工具预览和只有思考过程的场景。不要向它输入个人内容。

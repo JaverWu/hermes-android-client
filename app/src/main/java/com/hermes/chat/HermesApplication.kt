@@ -12,7 +12,10 @@ class HermesApplication : Application() {
     val database by lazy { AppDatabase.build(this) }
     val settings by lazy { SettingsRepository(this) }
     val quick by lazy { com.hermes.chat.quick.QuickCenter(this) }
-    val api by lazy { HermesApi() }
+    val api by lazy {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        HermesApi(network = { cm.activeNetwork?.networkHandle ?: 0L })
+    }
     val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val engine by lazy { ChatEngine(this) }
     internal val replyService = MutableStateFlow(ReplyServiceState.IDLE)

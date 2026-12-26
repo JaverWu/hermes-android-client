@@ -15,7 +15,7 @@ import java.net.Proxy
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
-class HermesApi(client: OkHttpClient = OkHttpClient()) {
+class HermesApi(client: OkHttpClient = OkHttpClient(), network: () -> Long = { 0L }) {
     private val remote = client.newBuilder()
         .followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false)
@@ -29,7 +29,13 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
                 Dns.SYSTEM.lookup(hostname).filter(::privateAddress).ifEmpty { throw UnknownHostException() }
         }).build()
 
-    private fun http(ep: Endpoint) = if (ep.route == Route.LAN && !ep.base.isHttps) local else remote
+    private val tunnel = TunnelConnector(remote, network)
+
+    private fun http(ep: Endpoint) = when {
+        ep.route == Route.TUNNEL -> tunnel.client(ep)
+        !ep.base.isHttps -> local
+        else -> remote
+    }
 
     private fun request(cfg: Connection, ep: Endpoint, vararg path: String): Request.Builder =
         Request.Builder().url(ep.url(*path)).header("Accept", "application/json")
@@ -43,9 +49,10 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
     // Cancel the socket immediately, including while a blocking stream read is waiting for data.
     private suspend fun <T> execute(
         ep: Endpoint, req: Request, timeoutMs: Long = 0, reconnect: Flow<Long>? = null,
-        use: suspend (Response) -> T
+        probeClient: OkHttpClient? = null, use: suspend (Response) -> T
     ): T = withContext(Dispatchers.IO) {
-        val call = http(ep).newCall(req)
+        val client = probeClient ?: http(ep)
+        val call = client.newCall(req)
         if (timeoutMs > 0) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         check(reconnect == null || req.method == "GET")
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -57,7 +64,7 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
         }
         try {
             call.execute().use { response ->
-                if (!response.isSuccessful) throw Status(response.code, ep.route)
+                if (!response.isSuccessful) throw response.status(ep.route)
                 if (response.header("Content-Type").orEmpty().contains("text/html", true)) {
                     throw Problem(if (ep.route == Route.TUNNEL) "收到网页，请确认 Tunnel 指向 API Server 并检查 Access"
                         else "收到网页，请使用 API Server 端口")
@@ -68,6 +75,7 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
             // OkHttp wakes a cancelled blocking read with SocketException. Keep coroutine cancellation
             // distinct, so the engine can stop the remote run and avoid a spurious network error.
             currentCoroutineContext().ensureActive()
+            if (probeClient == null && ep.route == Route.TUNNEL) tunnel.forget(ep, client)
             throw e
         } finally {
             watcher.cancel()
@@ -96,12 +104,14 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
     }
 
     /** Probe without a prompt. An unreachable endpoint can fall back BEFORE the first POST only. */
-    suspend fun choose(cfg: Connection, fastLan: Boolean = true): Ready {
+    suspend fun choose(cfg: Connection, fastLan: Boolean = true, reuse: Boolean = true): Ready {
         val candidates = cfg.candidates()
+        // Explicitly testing both routes must not make AUTO bypass a healthy LAN.
+        if (reuse && candidates.first().route == Route.TUNNEL) tunnel.cached(cfg)?.let { return it }
         var last: IOException? = null
         for (ep in candidates) {
             try {
-                return probe(cfg, ep, fastLan && ep.route == Route.LAN && candidates.size > 1)
+                return checkEndpoint(cfg, ep, fastLan && ep.route == Route.LAN && candidates.size > 1, reuse)
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
                 last = e
@@ -110,9 +120,21 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
         throw last ?: Problem("尚未设置连接")
     }
 
-    suspend fun probe(cfg: Connection, ep: Endpoint, fast: Boolean = false): Ready {
+    // An explicit test must always make a request, even if the previous one just succeeded.
+    suspend fun probe(cfg: Connection, ep: Endpoint, fast: Boolean = false): Ready =
+        checkEndpoint(cfg, ep, fast, reuse = false)
+
+    private suspend fun checkEndpoint(cfg: Connection, ep: Endpoint, fast: Boolean, reuse: Boolean): Ready {
+        if (ep.route == Route.TUNNEL) return tunnel.probe(cfg, ep, reuse) { client ->
+            discover(cfg, ep, TUNNEL_BUDGET_MS, client)
+        }
+        if (fast) return withTimeoutOrNull(1500L) { discover(cfg, ep, 1500L) }
+            ?: throw java.net.SocketTimeoutException()
+        return discover(cfg, ep, 8000L)
+    }
+
+    private suspend fun discover(cfg: Connection, ep: Endpoint, timeout: Long, client: OkHttpClient? = null): Ready {
         val started = System.nanoTime()
-        val timeout = if (fast) 1500L else 8000L
         // Do not present a bearer token to a random host on a different Wi-Fi network.
         // A public health response is a compatibility check, not TLS authentication.
         if (!ep.base.isHttps) {
@@ -129,7 +151,7 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
             }
         }
         val cap = try {
-            execute(ep, request(cfg, ep, "capabilities").build(), timeout) { it.json(524288) }
+            execute(ep, request(cfg, ep, "capabilities").build(), timeout, probeClient = client) { it.json(524288) }
         } catch (e: Status) {
             if (e.code != 404 && e.code != 405) throw e
             null
@@ -138,7 +160,7 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
         val models = if (cap?.str("platform") == "hermes-agent" && cap.str("model").isNotBlank()) {
             listOf(cap.str("model"))
         } else {
-            val array = execute(ep, request(cfg, ep, "models").build(), timeout) {
+            val array = execute(ep, request(cfg, ep, "models").build(), timeout, probeClient = client) {
                 it.json(1_048_576).optJSONArray("data")
             } ?: throw Problem("未识别到模型列表，请检查 API 地址")
             (0 until array.length()).mapNotNull { array.optJSONObject(it)?.str("id") }.filter(String::isNotBlank)
@@ -162,7 +184,7 @@ class HermesApi(client: OkHttpClient = OkHttpClient()) {
 
     suspend fun state(cfg: Connection, ep: Endpoint, run: String): JSONObject {
         val req = request(cfg, ep, "runs", run.checkedId()).build()
-        return execute(ep, req, 15000) { it.json() }
+        return execute(ep, req, if (ep.route == Route.TUNNEL) TUNNEL_BUDGET_MS else 15_000L) { it.json() }
     }
 
     suspend fun stop(cfg: Connection, ep: Endpoint, run: String) {
